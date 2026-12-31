@@ -28,6 +28,15 @@ def square(center, half_width: float, height: float) -> np.ndarray:
     )
 
 
+def silhouette(outline: list) -> list:
+    """Side view of an outline: (left, right, y) of each horizontal loop."""
+    return [
+        (float(line[:, 0].min()), float(line[:, 0].max()), float(line[0, 1]))
+        for line in outline
+        if len(line) > 2
+    ]
+
+
 def joined(lower: np.ndarray, upper: np.ndarray, step: int) -> list:
     """Two closed loops plus the vertical edges between them."""
     edges = [np.array([lower[i], upper[i]]) for i in range(0, len(lower) - 1, step)]

@@ -1,10 +1,14 @@
 """The main panel. It contains no Maya code, only a session and a scene."""
 from __future__ import annotations
 
+import time
+
+from .. import dependencies
 from ..scene.assets import Asset
 from ..session import FluidSession
 from ..settings import SimulationSettings
-from ..simulation import summarise
+from ..simulation import best_solver, summarise, turbo_available
+from .preview import SetupPreview
 from .qt import QtCore, QtWidgets
 from .sections import (
     ContainerSection,
@@ -13,23 +17,23 @@ from .sections import (
     ParticleSection,
     SimulationSection,
 )
+from .widgets import RunButton
 
 STYLE = """
-QToolButton#sectionHeader {
-    border: none; border-radius: 3px; padding: 6px; font-weight: bold;
-    background-color: rgba(128, 128, 128, 60); text-align: left;
-}
-QToolButton#sectionHeader:hover { background-color: rgba(128, 128, 128, 90); }
-QPushButton#choice { padding: 4px 6px; }
-QPushButton#choice:checked { background-color: #4a7fa8; color: white; }
-QPushButton#primary {
-    padding: 8px; font-weight: bold; background-color: #4a7fa8; color: white;
-    border: none; border-radius: 3px;
-}
-QPushButton#primary:hover { background-color: #5a93c0; }
-QPushButton#primary:disabled { background-color: rgba(128, 128, 128, 70); }
+QPushButton#link { border: none; color: #7fb4dc; text-align: left; padding: 2px; }
+QPushButton#link:hover { text-decoration: underline; }
 QLabel#error { color: #f0a050; }
 """
+
+
+def rough_duration(seconds: float) -> str:
+    """A duration in words, no more precise than an estimate deserves."""
+    if seconds < 60:
+        return "under a minute"
+    if seconds < 5400:
+        minutes = int(round(seconds / 60.0))
+        return "about {} minute{}".format(minutes, "" if minutes == 1 else "s")
+    return "about {:.1f} hours".format(seconds / 3600.0)
 
 
 class FluidPanel:
@@ -40,14 +44,14 @@ class FluidPanel:
         self.scene = session.scene
         self.settings = SimulationSettings()
 
-        self.container = ContainerSection(self._load_asset, self._fit_selection)
-        self.emitter = EmitterSection(self._centre_emitter)
+        self.container = ContainerSection(1, self._load_asset, self._fit_selection)
+        self.emitter = EmitterSection(3, self._centre_emitter)
         self.sections = [
             self.container,
-            FluidSection(),
+            FluidSection(2),
             self.emitter,
-            ParticleSection(),
-            SimulationSection(),
+            ParticleSection(4),
+            SimulationSection(5),
         ]
 
         self.widget = QtWidgets.QWidget()
@@ -55,11 +59,19 @@ class FluidPanel:
         self.widget.setStyleSheet(STYLE)
         layout = QtWidgets.QVBoxLayout(self.widget)
         layout.setContentsMargins(6, 6, 6, 6)
+        self.preview = SetupPreview()
+        self.preview.emitter_moved.connect(self._emitter_dragged)
+        layout.addWidget(self.preview)
         layout.addWidget(self._build_sections(), 1)
         layout.addWidget(self._build_footer())
 
         self.timer = QtCore.QTimer(self.widget)
         self.timer.timeout.connect(self._tick)
+        # Scene updates wait for a pause, so that dragging a slider is smooth.
+        self.scene_timer = QtCore.QTimer(self.widget)
+        self.scene_timer.setSingleShot(True)
+        self.scene_timer.setInterval(80)
+        self.scene_timer.timeout.connect(self._update_scene)
         for section in self.sections:
             section.on_change = self._settings_changed
         self._load_settings(self.settings)
@@ -101,14 +113,16 @@ class FluidPanel:
         self.problem.setWordWrap(True)
         layout.addWidget(self.problem)
 
-        self.progress = QtWidgets.QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(6)
-        layout.addWidget(self.progress)
+        self.turbo_button = QtWidgets.QPushButton("Install the fast engine...")
+        self.turbo_button.setToolTip(
+            "Adds Numba, which makes simulations many times faster\n"
+            "and allows up to a million particles."
+        )
+        self.turbo_button.clicked.connect(lambda *_: self._install_turbo())
+        self.turbo_button.setVisible(not turbo_available())
+        layout.addWidget(self.turbo_button)
 
-        self.run_button = QtWidgets.QPushButton("Simulate")
-        self.run_button.setObjectName("primary")
+        self.run_button = RunButton("Simulate")
         self.run_button.clicked.connect(self._run_clicked)
         layout.addWidget(self.run_button)
 
@@ -139,17 +153,19 @@ class FluidPanel:
         self._settings_changed()
 
     def _settings_changed(self) -> None:
-        colour = self.settings.colour
         for section in self.sections:
             section.store(self.settings)
         self._update_summary()
-        if self.settings.colour != colour:
-            self._attempt(self.scene.set_colour, self.settings.colour)
+        self.scene_timer.start()
+
+    def _update_scene(self) -> None:
+        self._attempt(self.session.update_look, self.settings)
         if self.guides.isChecked():
             self._attempt(self._update_guides)
 
     def _update_summary(self) -> None:
         summary = summarise(self.settings)
+        self.preview.show_setup(self.settings, summary)
         fill = "Fills {:.0%} of the container.  ".format(summary.fill)
         self.summary.setText(
             "{}{:,} particles, {} frames, {:,.0f} MB on disk".format(
@@ -227,9 +243,35 @@ class FluidPanel:
         values = {}
         if settings.container_type != "Floor only":
             values["emitter_radius"] = min(settings.emitter_radius, 0.9 * min(walls))
-        base = floor + settings.container_height
+        base = floor
+        if settings.container_type != "Floor only":
+            base += settings.container_height
         values["emitter_center"] = (x, base + 0.5 * settings.emitter_height, z)
         self.emitter.set_values(values)
+
+    def _emitter_dragged(self, x: float, y: float) -> None:
+        z = self.settings.emitter_center[2]
+        self.emitter.set_values({"emitter_center": (x, y, z)})
+
+    def _install_turbo(self) -> None:
+        answer = QtWidgets.QMessageBox.question(
+            self.widget,
+            "Install the fast engine",
+            "Download and install Numba (about 100 MB)?\n\n"
+            "Maya will be unresponsive until it is done.",
+        )
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
+        if self._attempt(dependencies.install_numba):
+            best_solver.cache_clear()
+            ready = turbo_available()
+            self.turbo_button.setVisible(not ready)
+            self._update_summary()
+            self.status.setText(
+                "The fast engine is ready."
+                if ready
+                else "The fast engine does not work in this version of Maya."
+            )
 
     def _update_guides(self) -> None:
         if self.guides.isChecked():
@@ -253,7 +295,8 @@ class FluidPanel:
             return
         if self._attempt(self.session.start, self.settings):
             self._set_running(True)
-            self.status.setText("Simulating...")
+            self.status.setText("Starting. The first run can take a few seconds.")
+            self._started = time.time()
             self.timer.start(0)
 
     def _tick(self) -> None:
@@ -265,12 +308,14 @@ class FluidPanel:
         if progress is None:
             self._finish("Done. Press play in the timeline to watch the result.")
             return
-        self.progress.setValue(int(progress.fraction * 1000))
-        self.status.setText(
-            "Simulating: {} of {} frames".format(
-                progress.frames_done, progress.frame_count
-            )
-        )
+        fraction = progress.fraction
+        self.run_button.show_progress("Cancel  ({:.0%})".format(fraction), fraction)
+        words = "Frame {} of {}".format(progress.frames_done, progress.frame_count)
+        elapsed = time.time() - self._started
+        if fraction > 0.02 and elapsed > 3.0:
+            left = rough_duration(elapsed * (1.0 - fraction) / fraction)
+            words += ", {} left".format(left)
+        self.status.setText(words)
 
     def _finish(self, message: str) -> None:
         self.timer.stop()
@@ -278,7 +323,13 @@ class FluidPanel:
         self.status.setText(message)
 
     def _set_running(self, running: bool) -> None:
-        for widget in (self.steps, self.delete_button, self.reset_button, self.guides):
+        for widget in (
+            self.preview,
+            self.steps,
+            self.turbo_button,
+            self.delete_button,
+            self.reset_button,
+            self.guides,
+        ):
             widget.setEnabled(not running)
-        self.run_button.setText("Cancel" if running else "Simulate")
-        self.progress.setValue(0)
+        self.run_button.show_progress("Cancel" if running else "Simulate", 0.0)

@@ -59,6 +59,15 @@ class FluidSolver(ABC):
         """Advance ``positions`` by ``step`` seconds."""
 
 
+def stable_step(velocities, radius, sound_speed, diffusion) -> float:
+    """Longest step in which nothing crosses too much of the kernel radius."""
+    fastest = np.sqrt(np.einsum("ij,ij->i", velocities, velocities).max())
+    step = 0.4 * radius / (sound_speed + fastest)
+    if diffusion:
+        step = min(step, 0.1 * radius**2 / diffusion)
+    return step
+
+
 class SPHSolver(FluidSolver):
     """Weakly compressible smoothed particle hydrodynamics."""
 
@@ -140,13 +149,12 @@ class SPHSolver(FluidSolver):
         )
 
     def _stable_step(self):
-        velocities = self.state.velocities
-        fastest = np.sqrt(np.einsum("ij,ij->i", velocities, velocities).max())
-        step = 0.4 * self.radius / (self.sound_speed + fastest)
-        if self.viscosity:
-            diffusion = self.viscosity / self.state.rest_density
-            step = min(step, 0.1 * self.radius**2 / diffusion)
-        return step
+        return stable_step(
+            self.state.velocities,
+            self.radius,
+            self.sound_speed,
+            self.viscosity / self.state.rest_density,
+        )
 
     def _substep(self, step):
         state = self.state

@@ -78,6 +78,7 @@ class MayaScene(SceneAdapter):
             cmds.setAttr(
                 node + ".particleShape", list(PARTICLE_SHAPES).index(display.shape)
             )
+            cmds.setAttr(node + ".displayPercent", display.viewport_percent)
             cmds.connectAttr("time1.outTime", node + ".time")
             cmds.connectAttr(node + ".outMesh", mesh + ".inMesh")
             self._assign_material(mesh, display.colour)
@@ -95,10 +96,16 @@ class MayaScene(SceneAdapter):
             cmds.setAttr(CACHE_NODE + ".cachedFrames", frames_done)
             cmds.currentTime(frame)
 
-    def set_colour(self, colour):
-        if cmds.objExists(MATERIAL):
-            with undo_disabled():
+    def update_look(self, colour, shape, percent, radius):
+        with undo_disabled():
+            if cmds.objExists(MATERIAL):
                 cmds.setAttr(MATERIAL + ".color", *colour, type="double3")
+            if cmds.objExists(CACHE_NODE):
+                index = list(PARTICLE_SHAPES).index(shape)
+                cmds.setAttr(CACHE_NODE + ".particleShape", index)
+                cmds.setAttr(CACHE_NODE + ".displayPercent", percent)
+                if radius is not None:
+                    cmds.setAttr(CACHE_NODE + ".particleRadius", radius)
 
     def delete_fluid(self):
         with undo_chunk():

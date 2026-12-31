@@ -153,6 +153,8 @@ class _Attribute:
     def setMin(self, *_):
         pass
 
+    setMax = setMin
+
 
 class MTime(float):
     @staticmethod

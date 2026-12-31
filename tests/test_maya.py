@@ -54,6 +54,11 @@ def test_simulating_twice_leaves_one_fluid(cmds, maya_scene):
     assert cmds.links["coffeeWorks_fluidShape.inMesh"].endswith(".outMesh")
     assert cmds.members["coffeeWorks_fluid_SG"] == ("coffeeWorks_fluidShape",)
 
+    settings.colour, settings.viewport_percent = (1, 0, 0), 40
+    session.update_look(settings)
+    assert cmds.attrs["coffeeWorks_fluid_material.color"] == (1, 0, 0)
+    assert cmds.attrs["coffeeWorks_fluid_cache.displayPercent"] == 40
+
     session.start(settings)
     assert cmds.nodes == first
     assert cmds.attrs["coffeeWorks_fluid_cache.cacheFile"] != path
@@ -90,10 +95,11 @@ def test_node_builds_a_mesh_for_the_current_frame(node, tmp_path):
     for frame in range(3):
         writer.write(frame, np.full((4, 3), 10.0 * frame))
 
-    def compute(time, shape=0, frames=3, file=path):
+    def compute(time, shape=0, frames=3, file=path, percent=100):
         block = fake_maya.DataBlock(
             cacheFile=file, time=fake_maya.MTime(time), startFrame=5,
             cachedFrames=frames, particleRadius=0.5, particleShape=shape,
+            displayPercent=percent,
         )  # fmt: skip
         node.compute(node.out_mesh, block)
         return block.output.value
@@ -104,6 +110,8 @@ def test_node_builds_a_mesh_for_the_current_frame(node, tmp_path):
     np.testing.assert_allclose(compute(6.5).points.mean(axis=0), 15)
     np.testing.assert_allclose(compute(7, frames=2).points.mean(axis=0), 10)
     assert len(compute(7, shape=2).triangles) == 320
+    assert len(compute(7, percent=50).triangles) == 16
+    assert len(compute(7, percent=1).triangles) == 8
     assert not hasattr(compute(6, file=""), "points")
     assert not hasattr(compute(6, file="missing.npy"), "points")
     node.compute("something else", None)  # is ignored

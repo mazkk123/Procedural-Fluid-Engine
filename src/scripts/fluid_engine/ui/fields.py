@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from typing import Callable, Iterable
 
 from .qt import QtCore, QtGui, QtWidgets
+from .widgets import CardButton, ValueSlider
 
 
 class _WheelGuard(QtCore.QObject):
@@ -70,57 +71,23 @@ def _row(*widgets) -> QtWidgets.QWidget:
 
 
 class NumberField(Field):
-    """A number box with a slider for quick changes."""
+    """A slider with the number inside it."""
 
-    STEPS = 1000
-
-    def __init__(self, label, low, high, decimals=2, tip=""):
-        self.low, self.high, self.decimals = low, high, decimals
-        super().__init__(label, tip)
+    def __init__(self, label, low, high, decimals=2, tip="", ends=("", ""), power=1):
+        self.options = (low, high, decimals, ends[0], ends[1], power)
+        super().__init__(label, (tip + "\nDrag, or double-click to type.").strip())
 
     def _build(self):
-        if self.decimals:
-            self.box = QtWidgets.QDoubleSpinBox()
-            self.box.setDecimals(self.decimals)
-            self.box.setSingleStep((self.high - self.low) / 100.0)
-        else:
-            self.box = QtWidgets.QSpinBox()
-        self.box.setRange(self.low, self.high)
-        self.box.setKeyboardTracking(False)
-        self.box.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
-        self.box.setFixedWidth(68)
-        self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-        self.slider.setRange(0, self.STEPS)
-        self.slider.setMinimumWidth(60)
-        ignore_stray_wheel(self.box)
-        ignore_stray_wheel(self.slider)
-        self.slider.valueChanged.connect(self._slider_moved)
-        self.box.valueChanged.connect(self._box_edited)
-        return _row(self.box, self.slider)
+        slider = ValueSlider(*self.options)
+        slider.setAccessibleName(self.label)
+        slider.edited.connect(self._changed)
+        return slider
 
     def get(self):
-        return self.box.value()
+        return self.widget.value()
 
     def _apply(self, value):
-        self.box.setValue(value)
-
-    # Slider positions are squared for counts, giving finer control at the
-    # low end of a very wide range.
-    @property
-    def _power(self):
-        return 1 if self.decimals else 2
-
-    def _slider_moved(self, position):
-        share = (position / float(self.STEPS)) ** self._power
-        value = self.low + share * (self.high - self.low)
-        self.box.setValue(value if self.decimals else int(round(value)))
-
-    def _box_edited(self, value):
-        share = (value - self.low) / float(self.high - self.low)
-        self.slider.blockSignals(True)
-        self.slider.setValue(int(round(share ** (1.0 / self._power) * self.STEPS)))
-        self.slider.blockSignals(False)
-        self._changed()
+        self.widget.set_value(value)
 
 
 class FrameField(Field):
@@ -174,19 +141,25 @@ class VectorField(Field):
 
 
 class ChoiceField(Field):
-    """A row of buttons of which one is pressed."""
+    """A row of cards of which one is pressed.
 
-    def __init__(self, label, choices: Iterable[str], tip=""):
+    ``glyphs`` and ``captions`` are looked up by choice, and may be left out.
+    """
+
+    def __init__(
+        self, label, choices: Iterable[str], tip="", glyphs=None, captions=None
+    ):
         self.choices = list(choices)
+        self.glyphs, self.captions = glyphs or {}, captions or {}
         super().__init__(label, tip)
 
     def _build(self):
         self.group = QtWidgets.QButtonGroup()
         self.buttons = {}
         for choice in self.choices:
-            button = QtWidgets.QPushButton(choice)
-            button.setCheckable(True)
-            button.setObjectName("choice")
+            button = CardButton(
+                choice, self.glyphs.get(choice), self.captions.get(choice, "")
+            )
             self.group.addButton(button)
             button.clicked.connect(self._changed)
             self.buttons[choice] = button

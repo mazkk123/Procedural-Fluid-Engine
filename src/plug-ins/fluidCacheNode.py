@@ -8,6 +8,7 @@ import sys
 import traceback
 
 import maya.api.OpenMaya as om
+import numpy as np
 
 try:
     import fluid_engine  # noqa: F401
@@ -58,6 +59,10 @@ class FluidParticleCache(om.MPxNode):
         number.setMin(0.0)
         number.keyable = True
 
+        cls.percent = number.create("displayPercent", "dp", kinds.kInt, 100)
+        number.setMin(1)
+        number.setMax(100)
+
         enum = om.MFnEnumAttribute()
         cls.shape = enum.create("particleShape", "ps", 0)
         for index, (name, _) in enumerate(SHAPES):
@@ -74,6 +79,7 @@ class FluidParticleCache(om.MPxNode):
             cls.cached_frames,
             cls.radius,
             cls.shape,
+            cls.percent,
         )
         for attribute in inputs + (cls.out_mesh,):
             cls.addAttribute(attribute)
@@ -97,15 +103,24 @@ class FluidParticleCache(om.MPxNode):
             except (OSError, ValueError) as error:
                 om.MGlobal.displayWarning("Cannot read fluid cache: {}".format(error))
             else:
+                percent = block.inputValue(self.percent).asInt()
                 self._fill(
                     data,
-                    centres,
+                    self._thin_out(centres, percent),
                     block.inputValue(self.radius).asFloat(),
                     block.inputValue(self.shape).asShort(),
                 )
         handle = block.outputValue(self.out_mesh)
         handle.setMObject(data)
         handle.setClean()
+
+    @staticmethod
+    def _thin_out(centres, percent):
+        """An even selection of particles, the same ones on every frame."""
+        if percent >= 100:
+            return centres
+        shown = max(len(centres) * percent // 100, 1)
+        return centres[np.arange(shown) * len(centres) // shown]
 
     def _read(self, path):
         if path != self._path:

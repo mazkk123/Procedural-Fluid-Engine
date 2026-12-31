@@ -31,8 +31,8 @@ class MemoryScene(SceneAdapter):
     def show_frame(self, frame, frames_done):
         self.frames.append((frame, frames_done))
 
-    def set_colour(self, colour):
-        self.colour = colour
+    def update_look(self, colour, shape, percent, radius):
+        self.colour, self.look = colour, (shape, percent, radius)
 
     def delete_fluid(self):
         found, self.fluid = self.fluid is not None, None

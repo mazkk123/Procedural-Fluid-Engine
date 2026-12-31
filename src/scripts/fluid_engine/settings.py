@@ -40,6 +40,7 @@ class SimulationSettings:
     particle_size: float = 1.0
     neighbour_range: float = 2.0
     particle_shape: str = "Smooth"
+    viewport_percent: int = 100
 
     # Simulation
     start_frame: int = 1
@@ -84,8 +85,13 @@ COFFEE_ROASTS: Dict[str, Vector] = {
 QUALITY_LEVELS: Dict[str, int] = {
     "Draft": 1000,
     "Medium": 5000,
-    "High": 15000,
-    "Ultra": 50000,
+    "High": 25000,
+    "Ultra": 100000,
+    "Extreme": 500000,
 }
 MIN_PARTICLES = 100
-MAX_PARTICLES = 100000
+MAX_PARTICLES = 1000000
+# The most that the solver handles sensibly without Numba.
+MAX_PARTICLES_WITHOUT_TURBO = 100000
+# Choosing a quality level never draws more than this many in the viewport.
+COMFORTABLE_VIEWPORT_PARTICLES = 100000

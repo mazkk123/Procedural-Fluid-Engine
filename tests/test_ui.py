@@ -1,5 +1,3 @@
-import os
-
 import pytest
 
 pytest.importorskip("PySide6")
@@ -7,8 +5,9 @@ pytest.importorskip("PySide6")
 from fluid_engine.session import FluidSession  # noqa: E402
 from fluid_engine.settings import FLUID_PRESETS, SimulationSettings  # noqa: E402
 from fluid_engine.ui.fields import Field  # noqa: E402
-from fluid_engine.ui.panel import FluidPanel  # noqa: E402
-from fluid_engine.ui.qt import QtWidgets  # noqa: E402
+from fluid_engine.ui.glyphs import Glyph  # noqa: E402
+from fluid_engine.ui.panel import FluidPanel, rough_duration  # noqa: E402
+from fluid_engine.ui.qt import QtCore, QtWidgets  # noqa: E402
 from fluid_engine.ui.sections import Section  # noqa: E402
 
 
@@ -33,7 +32,7 @@ def finish(panel):
 
 
 def test_bases_are_abstract(app):
-    for base in (Field, Section):
+    for base in (Field, Glyph, Section):
         with pytest.raises(TypeError, match="abstract"):
             base()
 
@@ -63,9 +62,11 @@ def test_roast_then_custom(panel, scene):
     fluid = panel.sections[1]
     press(fluid.preset, "Coffee")
     press(fluid.roast, "Dark")
+    assert panel.scene_timer.isActive()
+    panel._update_scene()
     assert scene.colour == panel.settings.colour == (0.6, 0.27, 0.2)
     assert fluid.preset.get() == "Coffee"
-    fluid.fields["viscosity"].box.setValue(1.23)
+    fluid.fields["viscosity"].widget.set_value(1.23, by_user=True)
     assert panel.settings.viscosity == 1.23
     assert fluid.preset.get() is None
 
@@ -73,10 +74,13 @@ def test_roast_then_custom(panel, scene):
 def test_quality_and_count_stay_in_step(panel):
     particles = panel.sections[3]
     press(particles.quality, "Ultra")
-    assert panel.settings.particle_count == 50000
-    assert "50,000" in panel.summary.text()
-    particles.fields["particle_count"].slider.setValue(1000)
     assert panel.settings.particle_count == 100000
+    assert panel.settings.viewport_percent == 100
+    assert "100,000" in particles.header.summary
+    press(particles.quality, "Extreme")
+    assert panel.settings.viewport_percent == 20
+    particles.fields["particle_count"].widget.set_share(1.0)
+    assert panel.settings.particle_count == 1000000
     assert particles.quality.get() is None
 
 
@@ -101,8 +105,7 @@ def test_assets(panel, scene):
     buttons = {
         b.text(): b for b in panel.container.body.findChildren(QtWidgets.QToolButton)
     }
-    assert buttons["Cup"].isEnabled() and not buttons["Mug"].isEnabled()
-    assert os.path.basename("mug.obj") in buttons["Mug"].toolTip()
+    assert "Machine 1" in buttons and "Mug" not in buttons  # its model is missing
     buttons["Cup"].click()
     assert scene.assets == ["Cup"] and panel.settings.container_height == 3.5
 
@@ -111,7 +114,7 @@ def test_simulate_cancel_and_lock(panel, scene):
     panel.sections[3].set_values({"particle_count": 100})
     panel.sections[4].set_values({"frame_count": 4})
     panel.run_button.click()
-    assert panel.run_button.text() == "Cancel" and not panel.steps.isEnabled()
+    assert panel.run_button.text().startswith("Cancel") and not panel.steps.isEnabled()
     finish(panel)
     assert panel.status.text().startswith("Done") and panel.steps.isEnabled()
     assert scene.frames[-1] == (4, 4)
@@ -139,3 +142,99 @@ def test_reset(panel):
     panel.sections[0].set_values({"container_type": "Box"})
     panel.reset_button.click()
     assert panel.settings == SimulationSettings()
+
+
+def test_dragging_the_fluid_in_the_preview(panel):
+    from PySide6 import QtTest
+
+    panel.widget.resize(420, 900)
+    panel.widget.show()
+    preview = panel.preview
+    x, y, z = panel.settings.emitter_center
+    start = preview.to_pixels(x, y).toPoint()
+    target = preview.to_pixels(x, y + 1.0).toPoint()
+    left = QtCore.Qt.LeftButton
+    QtTest.QTest.mousePress(preview, left, pos=start)
+    QtTest.QTest.mouseMove(preview, target)
+    QtTest.QTest.mouseRelease(preview, left, pos=target)
+    assert panel.settings.emitter_center == pytest.approx((x, y + 1.0, z), abs=0.05)
+    # Pressing the background must not grab anything.
+    QtTest.QTest.mousePress(preview, left, pos=QtCore.QPoint(2, 2))
+    QtTest.QTest.mouseMove(preview, target)
+    assert panel.settings.emitter_center[1] == pytest.approx(y + 1.0, abs=0.05)
+    panel.widget.hide()
+
+
+def test_value_slider(panel):
+    from PySide6 import QtTest
+
+    slider = panel.sections[1].fields["viscosity"].widget
+    slider.start_typing()
+    slider.editor.setText("7.5")
+    QtTest.QTest.keyClick(slider.editor, QtCore.Qt.Key_Return)
+    assert panel.settings.viscosity == 7.5 and slider.editor.isHidden()
+    QtTest.QTest.keyClick(slider, QtCore.Qt.Key_Right)
+    assert panel.settings.viscosity == pytest.approx(7.6)
+    slider.start_typing()
+    slider.editor.setText("1")
+    QtTest.QTest.keyClick(slider.editor, QtCore.Qt.Key_Escape)
+    assert panel.settings.viscosity == pytest.approx(7.6) and slider.editor.isHidden()
+    for text, expected in (("rubbish", 7.6), ("nan", 7.6), ("99", 10.0)):
+        slider.start_typing()
+        slider.editor.setText(text)
+        slider._finish_typing()
+        assert panel.settings.viscosity == pytest.approx(expected)
+
+
+def test_more_options_and_irrelevant_fields(panel):
+    container = panel.sections[0]
+    rim = container.fields["container_top_radius"].widget
+    assert rim.isHidden()
+    container.more.click()
+    assert not rim.isHidden()
+    press(container.type, "Box")
+    assert rim.isHidden() and container.header.summary.startswith("Box")
+
+
+def test_size_changes_use_the_simulated_spacing(panel, scene):
+    panel.sections[3].set_values({"particle_count": 100})
+    panel.sections[4].set_values({"frame_count": 2})
+    panel.run_button.click()
+    finish(panel)
+    before = scene.fluid.radius
+    panel.sections[3].set_values({"particle_count": 90000, "particle_size": 2.0})
+    panel._update_scene()
+    assert scene.look[2] == pytest.approx(2 * before)
+
+
+def test_without_the_fast_engine(app, scene, monkeypatch):
+    from fluid_engine import dependencies, simulation
+    from fluid_engine.core.solver import SPHSolver
+
+    class Fake(SPHSolver):
+        pass
+
+    # A real cache is needed, because installing clears it.
+    installed = []
+    from functools import lru_cache
+
+    fake = lru_cache()(lambda: Fake if installed else SPHSolver)
+    monkeypatch.setattr(simulation, "best_solver", fake)
+    monkeypatch.setattr("fluid_engine.ui.panel.best_solver", fake)
+    monkeypatch.setattr(dependencies, "install_numba", lambda: installed.append(1))
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "question", lambda *_: QtWidgets.QMessageBox.Yes
+    )
+    panel = FluidPanel(FluidSession(scene))
+    assert not panel.turbo_button.isHidden()
+    press(panel.sections[3].quality, "Extreme")
+    assert "fast engine" in panel.problem.text() and not panel.run_button.isEnabled()
+    panel.turbo_button.click()
+    assert panel.turbo_button.isHidden() and panel.run_button.isEnabled()
+
+
+def test_rough_duration():
+    assert rough_duration(20) == "under a minute"
+    assert rough_duration(62) == "about 1 minute"
+    assert rough_duration(1500) == "about 25 minutes"
+    assert rough_duration(7200) == "about 2.0 hours"

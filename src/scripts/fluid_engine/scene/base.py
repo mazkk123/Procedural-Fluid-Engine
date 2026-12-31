@@ -19,6 +19,7 @@ class FluidDisplay:
     radius: float
     shape: str
     colour: Vector
+    viewport_percent: int = 100
 
 
 class SceneAdapter(ABC):
@@ -37,8 +38,13 @@ class SceneAdapter(ABC):
         """Make ``frames_done`` frames playable and move the timeline to ``frame``."""
 
     @abstractmethod
-    def set_colour(self, colour: Vector) -> None:
-        """Recolour the existing fluid, if there is one."""
+    def update_look(
+        self, colour: Vector, shape: str, percent: int, radius: Optional[float]
+    ) -> None:
+        """Restyle the existing fluid, if there is one, without simulating.
+
+        A ``radius`` of None leaves the size alone.
+        """
 
     @abstractmethod
     def delete_fluid(self) -> bool:

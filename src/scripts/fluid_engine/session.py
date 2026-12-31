@@ -24,6 +24,7 @@ class FluidSession:
         self.scene = scene
         self._steps: Optional[Iterator[Progress]] = None
         self._start_frame = 1
+        self._simulated: Optional[SimulationSettings] = None
 
     @property
     def running(self) -> bool:
@@ -51,9 +52,11 @@ class FluidSession:
                 radius=display_radius(settings),
                 shape=settings.particle_shape,
                 colour=settings.colour,
+                viewport_percent=settings.viewport_percent,
             )
         )
         self._start_frame = settings.start_frame
+        self._simulated = job.settings
         self._steps = job.run()
 
     def tick(self) -> Optional[Progress]:
@@ -76,6 +79,17 @@ class FluidSession:
     def cancel(self) -> None:
         """Stop simulating. Frames that are already finished stay playable."""
         self._steps = None
+
+    def update_look(self, settings: SimulationSettings) -> None:
+        """Apply the settings that change how an existing fluid is drawn."""
+        radius = None
+        if self._simulated:
+            # The spacing is that of the fluid in the scene, not of the settings.
+            self._simulated.particle_size = settings.particle_size
+            radius = display_radius(self._simulated)
+        self.scene.update_look(
+            settings.colour, settings.particle_shape, settings.viewport_percent, radius
+        )
 
     def show_guides(self, settings: SimulationSettings) -> None:
         self.scene.show_guides(
