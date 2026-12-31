@@ -1,0 +1,284 @@
+"""The main panel. It contains no Maya code, only a session and a scene."""
+from __future__ import annotations
+
+from ..scene.assets import Asset
+from ..session import FluidSession
+from ..settings import SimulationSettings
+from ..simulation import summarise
+from .qt import QtCore, QtWidgets
+from .sections import (
+    ContainerSection,
+    EmitterSection,
+    FluidSection,
+    ParticleSection,
+    SimulationSection,
+)
+
+STYLE = """
+QToolButton#sectionHeader {
+    border: none; border-radius: 3px; padding: 6px; font-weight: bold;
+    background-color: rgba(128, 128, 128, 60); text-align: left;
+}
+QToolButton#sectionHeader:hover { background-color: rgba(128, 128, 128, 90); }
+QPushButton#choice { padding: 4px 6px; }
+QPushButton#choice:checked { background-color: #4a7fa8; color: white; }
+QPushButton#primary {
+    padding: 8px; font-weight: bold; background-color: #4a7fa8; color: white;
+    border: none; border-radius: 3px;
+}
+QPushButton#primary:hover { background-color: #5a93c0; }
+QPushButton#primary:disabled { background-color: rgba(128, 128, 128, 70); }
+QLabel#error { color: #f0a050; }
+"""
+
+
+class FluidPanel:
+    """Lays out the sections and runs the simulation from a timer."""
+
+    def __init__(self, session: FluidSession):
+        self.session = session
+        self.scene = session.scene
+        self.settings = SimulationSettings()
+
+        self.container = ContainerSection(self._load_asset, self._fit_selection)
+        self.emitter = EmitterSection(self._centre_emitter)
+        self.sections = [
+            self.container,
+            FluidSection(),
+            self.emitter,
+            ParticleSection(),
+            SimulationSection(),
+        ]
+
+        self.widget = QtWidgets.QWidget()
+        self.widget.setObjectName("coffeeWorksPanel")
+        self.widget.setStyleSheet(STYLE)
+        layout = QtWidgets.QVBoxLayout(self.widget)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.addWidget(self._build_sections(), 1)
+        layout.addWidget(self._build_footer())
+
+        self.timer = QtCore.QTimer(self.widget)
+        self.timer.timeout.connect(self._tick)
+        for section in self.sections:
+            section.on_change = self._settings_changed
+        self._load_settings(self.settings)
+
+    def _build_sections(self):
+        # Kept as an attribute so that it can be locked during a simulation.
+        self.steps = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(self.steps)
+        layout.setContentsMargins(0, 0, 4, 0)
+        for section in self.sections:
+            layout.addWidget(section.widget)
+        layout.addStretch(1)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setWidget(self.steps)
+        # The labels of every section line up in one column.
+        items = [
+            section.form.itemAt(row, QtWidgets.QFormLayout.LabelRole)
+            for section in self.sections
+            for row in range(section.form.rowCount())
+        ]
+        labels = [item.widget() for item in items if item is not None]
+        width = max(label.sizeHint().width() for label in labels)
+        for label in labels:
+            label.setMinimumWidth(width)
+        return scroll
+
+    def _build_footer(self):
+        footer = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(footer)
+        layout.setContentsMargins(0, 4, 0, 0)
+
+        self.summary = QtWidgets.QLabel()
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.problem = QtWidgets.QLabel()
+        self.problem.setObjectName("error")
+        self.problem.setWordWrap(True)
+        layout.addWidget(self.problem)
+
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        layout.addWidget(self.progress)
+
+        self.run_button = QtWidgets.QPushButton("Simulate")
+        self.run_button.setObjectName("primary")
+        self.run_button.clicked.connect(self._run_clicked)
+        layout.addWidget(self.run_button)
+
+        row = QtWidgets.QHBoxLayout()
+        self.guides = QtWidgets.QCheckBox("Show guides")
+        self.guides.setToolTip("Draw the emitter and container in the viewport.")
+        self.guides.toggled.connect(lambda *_: self._attempt(self._update_guides))
+        row.addWidget(self.guides)
+        row.addStretch(1)
+        self.delete_button = QtWidgets.QPushButton("Delete fluid")
+        self.delete_button.clicked.connect(lambda *_: self._delete_fluid())
+        row.addWidget(self.delete_button)
+        self.reset_button = QtWidgets.QPushButton("Reset settings")
+        self.reset_button.clicked.connect(lambda *_: self._reset())
+        row.addWidget(self.reset_button)
+        layout.addLayout(row)
+
+        self.status = QtWidgets.QLabel("Ready")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        return footer
+
+    # Settings
+
+    def _load_settings(self, settings: SimulationSettings) -> None:
+        for section in self.sections:
+            section.load(settings)
+        self._settings_changed()
+
+    def _settings_changed(self) -> None:
+        colour = self.settings.colour
+        for section in self.sections:
+            section.store(self.settings)
+        self._update_summary()
+        if self.settings.colour != colour:
+            self._attempt(self.scene.set_colour, self.settings.colour)
+        if self.guides.isChecked():
+            self._attempt(self._update_guides)
+
+    def _update_summary(self) -> None:
+        summary = summarise(self.settings)
+        fill = "Fills {:.0%} of the container.  ".format(summary.fill)
+        self.summary.setText(
+            "{}{:,} particles, {} frames, {:,.0f} MB on disk".format(
+                fill if summary.fill else "",
+                self.settings.particle_count,
+                self.settings.frame_count,
+                max(summary.cache_bytes / 1e6, 1.0),
+            )
+        )
+        self.problem.setText("\n".join(summary.problems))
+        self.problem.setVisible(bool(summary.problems))
+        self.run_button.setEnabled(not summary.problems)
+
+    def _reset(self) -> None:
+        self._load_settings(SimulationSettings())
+        self.status.setText("Settings reset. The scene was not changed.")
+
+    # Scene actions
+
+    def _attempt(self, action, *arguments) -> bool:
+        """Run a scene action, showing any failure instead of raising it."""
+        try:
+            action(*arguments)
+        except Exception as error:  # Maya commands raise many different types.
+            self.status.setText("Error: {}".format(error))
+            return False
+        return True
+
+    def _load_asset(self, asset: Asset) -> bool:
+        loaded = self._attempt(self.scene.load_asset, asset)
+        if loaded:
+            self.status.setText("Loaded {}.".format(asset.name.lower()))
+            if asset.kind == "cup" and not asset.settings:
+                self.status.setText(
+                    "Loaded {}. Select it and press Fit to selected object.".format(
+                        asset.name.lower()
+                    )
+                )
+        return loaded
+
+    def _fit_selection(self) -> None:
+        bounds = self.scene.selection_bounds()
+        if bounds is None:
+            self.status.setText("Select an object in the viewport first.")
+            return
+        low, high = bounds
+        width = min(high[0] - low[0], high[2] - low[2])
+        height = high[1] - low[1]
+        if width <= 0.0 or height <= 0.0:
+            self.status.setText("The selected object is flat, so it cannot hold fluid.")
+            return
+        wall = 0.05 * width  # An allowance for the thickness of the model.
+        self.container.set_values(
+            {
+                "container_center": (
+                    0.5 * (low[0] + high[0]),
+                    low[1] + min(wall, 0.5 * height),
+                    0.5 * (low[2] + high[2]),
+                ),
+                "container_radius": 0.5 * width - wall,
+                "container_top_radius": 0.5 * width - wall,
+                "container_height": height - min(wall, 0.5 * height),
+            }
+        )
+        if self.settings.container_type == "Floor only":
+            self.container.set_values({"container_type": "Cup"})
+        self.status.setText("Container fitted. Turn on Show guides to check it.")
+
+    def _centre_emitter(self) -> None:
+        settings = self.settings
+        x, floor, z = settings.container_center
+        walls = [settings.container_radius]
+        if settings.container_type == "Cup":
+            walls.append(settings.container_top_radius)
+        values = {}
+        if settings.container_type != "Floor only":
+            values["emitter_radius"] = min(settings.emitter_radius, 0.9 * min(walls))
+        base = floor + settings.container_height
+        values["emitter_center"] = (x, base + 0.5 * settings.emitter_height, z)
+        self.emitter.set_values(values)
+
+    def _update_guides(self) -> None:
+        if self.guides.isChecked():
+            self.session.show_guides(self.settings)
+        else:
+            self.scene.hide_guides()
+
+    def _delete_fluid(self) -> None:
+        def delete():
+            found = self.scene.delete_fluid()
+            self.status.setText("Fluid deleted." if found else "There is no fluid.")
+
+        self._attempt(delete)
+
+    # Simulation
+
+    def _run_clicked(self) -> None:
+        if self.session.running:
+            self.session.cancel()
+            self._finish("Cancelled. The finished frames can still be played.")
+            return
+        if self._attempt(self.session.start, self.settings):
+            self._set_running(True)
+            self.status.setText("Simulating...")
+            self.timer.start(0)
+
+    def _tick(self) -> None:
+        try:
+            progress = self.session.tick()
+        except Exception as error:
+            self._finish("Simulation stopped: {}".format(error))
+            return
+        if progress is None:
+            self._finish("Done. Press play in the timeline to watch the result.")
+            return
+        self.progress.setValue(int(progress.fraction * 1000))
+        self.status.setText(
+            "Simulating: {} of {} frames".format(
+                progress.frames_done, progress.frame_count
+            )
+        )
+
+    def _finish(self, message: str) -> None:
+        self.timer.stop()
+        self._set_running(False)
+        self.status.setText(message)
+
+    def _set_running(self, running: bool) -> None:
+        for widget in (self.steps, self.delete_button, self.reset_button, self.guides):
+            widget.setEnabled(not running)
+        self.run_button.setText("Cancel" if running else "Simulate")
+        self.progress.setValue(0)
