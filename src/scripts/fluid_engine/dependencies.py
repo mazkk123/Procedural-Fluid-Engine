@@ -1,6 +1,7 @@
 """Installs the Python packages that Maya does not ship with.
 
-NumPy is required. Numba is optional: it compiles the fast solver.
+Numba compiles the standard solver. Only NumPy is strictly required, because
+there is a slower solver for versions of Maya that Numba does not support.
 """
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ import site
 import subprocess
 import sys
 from typing import List
+
+# Ask about Numba only once in each Maya session.
+_numba_declined = False
 
 
 def has_package(name: str) -> bool:
@@ -55,35 +59,53 @@ def install_numba() -> None:
         raise RuntimeError("Numba was installed. Restart Maya to use it.")
 
 
-def ensure_numpy() -> bool:
-    """Return True once NumPy is importable, offering to install it if not."""
-    if has_package("numpy"):
+def ensure_packages() -> bool:
+    """Offer to install whatever is missing. Returns True if the tool can run.
+
+    Numba is the standard engine, but the tool still works without it, so
+    declining it or failing to install it only leads to the slower solver.
+    """
+    global _numba_declined
+    needs_numpy = not has_package("numpy")
+    if not needs_numpy and (_numba_declined or has_package("numba")):
         return True
 
     from maya import cmds
 
     answer = cmds.confirmDialog(
-        title="Coffee Works needs two Python packages",
-        message="NumPy runs the fluid solver, and Numba makes it many times faster.\n"
-        "This Maya does not have them yet.\n\n"
-        "Download and install them now? This takes about 100 MB, and Maya will "
-        "be unresponsive until it is done.",
-        button=["Install", "Cancel"],
+        title="Set up Coffee Works",
+        message="Coffee Works uses the Python packages NumPy and Numba to simulate "
+        "quickly on every processor core.\nThis Maya does not have {} yet.\n\n"
+        "Download and install now? This takes about 100 MB, and Maya will be "
+        "unresponsive until it is done.".format(
+            "them" if needs_numpy else "Numba"
+        ),
+        button=["Install", "Not now"],
         defaultButton="Install",
-        cancelButton="Cancel",
-        dismissString="Cancel",
+        cancelButton="Not now",
+        dismissString="Not now",
     )
     if answer != "Install":
-        return False
+        _numba_declined = True
+        return not needs_numpy
+
     try:
-        try:
-            install("numpy", "numba")
-        except RuntimeError:
-            install("numpy")  # Enough to work, only slower.
+        if needs_numpy:
+            _install_both()
+        else:
+            install_numba()
     except RuntimeError as error:
-        cmds.warning(str(error))
-        return False
+        _numba_declined = True
+        cmds.warning("{} Using the slower solver for now.".format(error))
     if not has_package("numpy"):
-        cmds.warning("NumPy was installed. Restart Maya to finish.")
+        cmds.warning("NumPy is not available yet. Restart Maya and try again.")
         return False
     return True
+
+
+def _install_both() -> None:
+    try:
+        install("numpy", "numba")
+    except RuntimeError:
+        install("numpy")  # Enough to work, only slower.
+        raise

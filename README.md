@@ -20,12 +20,12 @@ Version 2 is a rewrite of the original script for current versions of Maya:
 2. Drag `drag_into_maya.py` from your file browser into a Maya viewport.
 
 This adds a **Coffee Works** button to the current shelf and opens the panel. If
-Maya does not have NumPy yet, the tool offers to install it together with Numba.
-If you move the folder later, drag the file in again.
+Maya does not have NumPy and Numba yet, the tool offers to install them. If you
+move the folder later, drag the file in again.
 
-NumPy is required. Numba compiles the *fast engine*, which uses every processor
-core. Without it the tool still works, but is slower and stops at 100,000
-particles; the panel then shows a button to install it.
+Numba compiles the standard solver, which uses every processor core. If it cannot
+be installed, the tool falls back to a slower solver that stops at 100,000
+particles, and the panel shows a button to try again.
 
 To run it without installing, see the top of `src/main.py`.
 

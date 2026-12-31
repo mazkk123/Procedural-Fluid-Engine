@@ -133,6 +133,7 @@ def test_dock_opens_once_and_reopens_after_closing(cmds, monkeypatch):
 
     import fluid_engine
 
+    monkeypatch.setattr("fluid_engine.dependencies.ensure_packages", lambda: True)
     panel = fluid_engine.show()
     assert window.layout().count() == 1
     assert fluid_engine.show() is panel and window.layout().count() == 1
@@ -156,3 +157,45 @@ def test_installer_writes_a_module_file(tmp_path):
     with open(path) as module_file:
         text = module_file.read()
     assert text == "+ ProceduralFluidEngine 2.0 /my tools/engine/src\n"
+
+
+@pytest.mark.parametrize(
+    "present,answer,broken,runs,installed",
+    [
+        ({"numpy", "numba"}, None, (), True, []),
+        ({"numpy"}, "Install", (), True, ["numba"]),
+        ({"numpy"}, "Not now", (), True, []),
+        ({"numpy"}, "Install", ("numba",), True, []),
+        (set(), "Install", (), True, ["numpy", "numba"]),
+        (set(), "Install", ("numba",), True, ["numpy"]),
+        (set(), "Install", ("numba", "numpy"), False, []),
+        (set(), "Not now", (), False, []),
+    ],
+)
+def test_setup(cmds, monkeypatch, present, answer, broken, runs, installed):
+    from fluid_engine import dependencies
+
+    present, done, questions = set(present), [], []
+
+    def install(*packages):
+        names = [package.split("==")[0] for package in packages]
+        if set(names) & set(broken):
+            raise RuntimeError("Could not install.")
+        new = [name for name in names if name not in present]
+        done.extend(new)
+        present.update(new)
+
+    def ask(**options):
+        questions.append(options)
+        assert answer in options["button"]
+        return answer
+
+    cmds.confirmDialog, cmds.warning = ask, cmds.calls.append
+    monkeypatch.setattr(dependencies, "install", install)
+    monkeypatch.setattr(dependencies, "has_package", lambda name: name in present)
+    monkeypatch.setattr(dependencies, "_numba_declined", False)
+    assert dependencies.ensure_packages() is runs
+    assert done == installed
+    if runs:
+        # Opening the panel again does not repeat the question.
+        assert dependencies.ensure_packages() and len(questions) <= 1
