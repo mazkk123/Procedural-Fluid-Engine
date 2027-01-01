@@ -75,8 +75,8 @@ class MayaScene(SceneAdapter):
             cmds.setAttr(node + ".startFrame", display.start_frame)
             cmds.setAttr(node + ".cachedFrames", 1)
             cmds.setAttr(node + ".particleRadius", display.radius)
-            cmds.setAttr(
-                node + ".particleShape", list(PARTICLE_SHAPES).index(display.shape)
+            self._set_shape(
+                display.shape, display.surface_smoothing, display.surface_detail
             )
             cmds.connectAttr("time1.outTime", node + ".time")
             cmds.connectAttr(node + ".outMesh", mesh + ".inMesh")
@@ -99,6 +99,11 @@ class MayaScene(SceneAdapter):
         if cmds.objExists(MATERIAL):
             with undo_disabled():
                 cmds.setAttr(MATERIAL + ".color", *colour, type="double3")
+
+    def set_shape(self, shape, smoothing, detail):
+        if cmds.objExists(CACHE_NODE):
+            with undo_disabled():
+                self._set_shape(shape, smoothing, detail)
 
     def delete_fluid(self):
         with undo_chunk():
@@ -139,6 +144,13 @@ class MayaScene(SceneAdapter):
             return None
         box = cmds.exactWorldBoundingBox(selected)
         return tuple(box[:3]), tuple(box[3:])
+
+    @staticmethod
+    def _set_shape(shape, smoothing, detail):
+        index = list(PARTICLE_SHAPES).index(shape)
+        cmds.setAttr(CACHE_NODE + ".particleShape", index)
+        cmds.setAttr(CACHE_NODE + ".surfaceSmoothing", smoothing)
+        cmds.setAttr(CACHE_NODE + ".surfaceDetail", detail)
 
     @staticmethod
     def _draw_guide(name, lines):

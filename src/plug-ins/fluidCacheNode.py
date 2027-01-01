@@ -18,6 +18,7 @@ except ImportError:
 
 from fluid_engine.cache import CacheReader
 from fluid_engine.shapes import PARTICLE_SHAPES
+from fluid_engine.surface import Surface
 
 SHAPES = list(PARTICLE_SHAPES.items())
 
@@ -63,6 +64,12 @@ class FluidParticleCache(om.MPxNode):
         for index, (name, _) in enumerate(SHAPES):
             enum.addField(name, index)
 
+        cls.smoothing = number.create("surfaceSmoothing", "ss", kinds.kFloat, 1.5)
+        number.setMin(0.1)
+        number.keyable = True
+        cls.detail = number.create("surfaceDetail", "sd", kinds.kFloat, 1.0)
+        number.setMin(0.1)
+
         cls.out_mesh = typed.create("outMesh", "om", om.MFnData.kMesh)
         typed.writable = False
         typed.storable = False
@@ -74,6 +81,8 @@ class FluidParticleCache(om.MPxNode):
             cls.cached_frames,
             cls.radius,
             cls.shape,
+            cls.smoothing,
+            cls.detail,
         )
         for attribute in inputs + (cls.out_mesh,):
             cls.addAttribute(attribute)
@@ -97,12 +106,16 @@ class FluidParticleCache(om.MPxNode):
             except (OSError, ValueError) as error:
                 om.MGlobal.displayWarning("Cannot read fluid cache: {}".format(error))
             else:
-                self._fill(
-                    data,
-                    centres,
-                    block.inputValue(self.radius).asFloat(),
-                    block.inputValue(self.shape).asShort(),
-                )
+                radius = block.inputValue(self.radius).asFloat()
+                index = block.inputValue(self.shape).asShort()
+                shape = SHAPES[index][1]
+                if isinstance(shape, Surface):
+                    smoothing = block.inputValue(self.smoothing).asFloat()
+                    detail = block.inputValue(self.detail).asFloat()
+                    surface = shape.mesh(centres, radius, smoothing, detail)
+                    self._fill_surface(data, surface)
+                else:
+                    self._fill(data, centres, radius, index)
         handle = block.outputValue(self.out_mesh)
         handle.setMObject(data)
         handle.setClean()
@@ -123,6 +136,22 @@ class FluidParticleCache(om.MPxNode):
         mesh.create(points, counts, connects, parent=data)
         # Outward normals make the few triangles shade like a sphere.
         mesh.setVertexNormals(normals, vertex_ids)
+
+    @staticmethod
+    def _fill_surface(data, surface):
+        if not len(surface.quads):
+            return
+        mesh = om.MFnMesh()
+        mesh.create(
+            om.MPointArray(surface.points.tolist()),
+            om.MIntArray([4] * len(surface.quads)),
+            om.MIntArray(surface.quads.ravel().tolist()),
+            parent=data,
+        )
+        mesh.setVertexNormals(
+            om.MVectorArray(surface.normals.tolist()),
+            om.MIntArray(list(range(len(surface.points)))),
+        )
 
     def _build_topology(self, shape_index, count):
         """Everything about the mesh that stays the same from frame to frame."""

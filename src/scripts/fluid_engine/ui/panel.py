@@ -139,14 +139,25 @@ class FluidPanel:
         self._settings_changed()
 
     def _settings_changed(self) -> None:
-        colour = self.settings.colour
+        before = self.settings.copy()
         for section in self.sections:
             section.store(self.settings)
         self._update_summary()
-        if self.settings.colour != colour:
+        if self.settings.colour != before.colour:
             self._attempt(self.scene.set_colour, self.settings.colour)
+        shape = self._shape(self.settings)
+        if shape != self._shape(before):
+            self._attempt(self.scene.set_shape, *shape)
         if self.guides.isChecked():
             self._attempt(self._update_guides)
+
+    @staticmethod
+    def _shape(settings: SimulationSettings) -> tuple:
+        return (
+            settings.particle_shape,
+            settings.surface_smoothing,
+            settings.surface_detail,
+        )
 
     def _update_summary(self) -> None:
         summary = summarise(self.settings)

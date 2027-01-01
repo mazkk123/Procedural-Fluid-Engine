@@ -11,7 +11,7 @@ Version 2 is a rewrite of the original script for current versions of Maya:
 | --- | --- | --- |
 | Maya | Python 2 only | 2022 and later (Python 3) |
 | Particles | up to about 2,500 | 1,000 to 100,000 |
-| In the scene | one keyframed sphere and material per particle | one mesh, driven by a cache file |
+| In the scene | one keyframed sphere and material per particle | one mesh of particles or liquid surface, driven by a cache file |
 | Interface | seven tabs in a fixed window | one dockable panel, in the order you use it |
 
 ## Installing
@@ -41,8 +41,15 @@ Then press **Simulate**. The fluid appears frame by frame, and *Cancel* keeps th
 frames that are finished. *Show guides* draws the emitter and container in the
 viewport. Rest the mouse on any label for an explanation.
 
+To see liquid instead of particles, set **Shape** to **Surface** in the Particles
+step. You can switch after simulating, without running it again. *Smoothing*
+hides the particles and *Detail* makes the faces smaller. These two and the shape
+are also on the `coffeeWorks_fluid_cache` node, where smoothing can be keyed.
+
 Good to know:
 
+- The surface gets a new set of faces on every frame, so Maya cannot motion blur
+  it. With 50,000 particles it takes about 0.2 s per frame to build.
 - More particles add detail to the *same amount* of fluid. Particle mass and
   spacing follow from the count. Make the emitter bigger for more fluid.
 - The container is a simple shape, not the model itself, and it does not follow
@@ -77,6 +84,7 @@ emitters, containers and particle shapes then appear in the panel by themselves.
 | `Collider` | `core/colliders.py` | cup, box, floor |
 | `FluidSolver` | `core/solver.py` | SPH |
 | `ParticleShape` | `shapes.py` | octahedron, icosahedron, icosphere |
+| `Surface` | `surface.py` | smooth surface |
 | `SceneAdapter` | `scene/base.py` | Maya |
 | `Field`, `Section` | `ui/fields.py`, `ui/sections.py` | the panel's controls and steps |
 | `DockHost` | `ui/dock.py` | Maya workspace control |

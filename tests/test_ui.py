@@ -80,6 +80,20 @@ def test_quality_and_count_stay_in_step(panel):
     assert particles.quality.get() is None
 
 
+def test_surface_options(panel, scene):
+    particles = panel.sections[3]
+    smoothing = particles.fields["surface_smoothing"]
+    assert scene.shape is None and smoothing.widget.isHidden()
+    press(particles.fields["particle_shape"], "Surface")
+    assert not smoothing.widget.isHidden()
+    assert scene.shape == ("Surface", 1.5, 1.0)
+    smoothing.box.setValue(2.5)
+    assert scene.shape == ("Surface", 2.5, 1.0)
+    scene.shape = None
+    particles.fields["particle_size"].box.setValue(2.0)
+    assert scene.shape is None
+
+
 def test_problem_disables_the_button_and_centring_fixes_it(panel):
     panel.emitter.fields["emitter_center"].boxes[0].setValue(9)
     assert not panel.run_button.isEnabled() and "sticks out" in panel.problem.text()

@@ -167,7 +167,7 @@ class MFnMesh:
     def create(self, points, counts, connects, parent):
         assert sum(counts) == len(connects) and max(connects) == len(points) - 1
         parent.points = np.array(points)
-        parent.triangles = np.array(connects).reshape(-1, 3)
+        parent.faces = np.array(connects).reshape(-1, counts[0])
 
     def setVertexNormals(self, normals, vertex_ids):
         assert len(normals) == len(vertex_ids)

@@ -50,6 +50,8 @@ class FluidSession:
                 frame_count=settings.frame_count,
                 radius=display_radius(settings),
                 shape=settings.particle_shape,
+                surface_smoothing=settings.surface_smoothing,
+                surface_detail=settings.surface_detail,
                 colour=settings.colour,
             )
         )

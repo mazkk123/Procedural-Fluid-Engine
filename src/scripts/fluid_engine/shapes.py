@@ -1,10 +1,12 @@
-"""The small shapes that stand in for particles in the generated mesh."""
+"""The ways to turn particles into a mesh: small shapes, or one surface."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict
+from typing import Dict, Union
 
 import numpy as np
+
+from .surface import SmoothSurface, Surface
 
 
 class ParticleShape(ABC):
@@ -86,8 +88,9 @@ class Icosphere(Icosahedron):
 
 
 # The order is stored in Maya scenes as an enum, so only ever add to the end.
-PARTICLE_SHAPES: Dict[str, ParticleShape] = {
+PARTICLE_SHAPES: Dict[str, Union[ParticleShape, Surface]] = {
     "Fast": Octahedron(),
     "Smooth": Icosahedron(),
     "Render": Icosphere(),
+    "Surface": SmoothSurface(),
 }

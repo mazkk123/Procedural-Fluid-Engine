@@ -18,6 +18,8 @@ class FluidDisplay:
     frame_count: int
     radius: float
     shape: str
+    surface_smoothing: float
+    surface_detail: float
     colour: Vector
 
 
@@ -39,6 +41,10 @@ class SceneAdapter(ABC):
     @abstractmethod
     def set_colour(self, colour: Vector) -> None:
         """Recolour the existing fluid, if there is one."""
+
+    @abstractmethod
+    def set_shape(self, shape: str, smoothing: float, detail: float) -> None:
+        """Change how the existing fluid is drawn, if there is one."""
 
     @abstractmethod
     def delete_fluid(self) -> bool:

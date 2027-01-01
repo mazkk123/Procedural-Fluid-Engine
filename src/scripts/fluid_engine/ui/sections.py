@@ -17,6 +17,7 @@ from ..settings import (
     SimulationSettings,
 )
 from ..shapes import PARTICLE_SHAPES
+from ..surface import Surface
 from .fields import (
     ChoiceField,
     ColourField,
@@ -376,7 +377,26 @@ class ParticleSection(Section):
                 "Shape",
                 PARTICLE_SHAPES,
                 "Fast plays back quickest with many particles.\n"
-                "Render is the roundest.",
+                "Render is the roundest. Surface is one liquid skin.\n"
+                "You can switch after simulating.",
+            ),
+        )
+        self.add(
+            "surface_smoothing",
+            NumberField(
+                "Smoothing",
+                0.5,
+                4.0,
+                tip="Higher hides the particles, but rounds off splashes.",
+            ),
+        )
+        self.add(
+            "surface_detail",
+            NumberField(
+                "Detail",
+                0.5,
+                3.0,
+                tip="Higher uses smaller faces, but plays back slower.",
             ),
         )
         self.add(
@@ -397,6 +417,9 @@ class ParticleSection(Section):
         count = self.fields["particle_count"].get()
         names = [name for name, value in QUALITY_LEVELS.items() if value == count]
         self.quality.set(names[0] if names else None)
+        shape = PARTICLE_SHAPES[self.fields["particle_shape"].get()]
+        for name in ("surface_smoothing", "surface_detail"):
+            self.set_visible(self.fields[name], isinstance(shape, Surface))
 
 
 class SimulationSection(Section):

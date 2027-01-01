@@ -145,7 +145,7 @@ def test_fluid_settles_in_the_cup(stiffness, viscosity):
     assert 0.3 < np.median(solver.positions[:, 1]) < 1.6
 
 
-@pytest.mark.parametrize("name", PARTICLE_SHAPES)
+@pytest.mark.parametrize("name", ["Fast", "Smooth", "Render"])
 def test_shapes_are_closed_and_face_outwards(name):
     shape = PARTICLE_SHAPES[name]
     np.testing.assert_allclose(np.linalg.norm(shape.vertices, axis=1), 1.0)

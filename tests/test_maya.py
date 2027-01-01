@@ -62,6 +62,18 @@ def test_simulating_twice_leaves_one_fluid(cmds, maya_scene):
     assert maya_scene.delete_fluid() is False
 
 
+def test_shape_can_change_after_simulating(cmds, maya_scene):
+    maya_scene.set_shape("Surface", 2.0, 1.0)  # there is no fluid yet
+    assert not cmds.nodes
+    FluidSession(maya_scene).start(SimulationSettings(particle_count=100))
+    assert cmds.attrs["coffeeWorks_fluid_cache.particleShape"] == 1
+    maya_scene.set_shape("Surface", 2.5, 0.5)
+    assert cmds.attrs["coffeeWorks_fluid_cache.particleShape"] == 3
+    assert cmds.attrs["coffeeWorks_fluid_cache.surfaceSmoothing"] == 2.5
+    assert cmds.attrs["coffeeWorks_fluid_cache.surfaceDetail"] == 0.5
+    assert cmds.undo is True
+
+
 def test_assets_replace_only_their_own_kind(cmds, maya_scene):
     cmds.createNode("transform", name="Cup_made_by_the_user")
     cup, machine = ASSETS[0], ASSETS[3]
@@ -94,16 +106,20 @@ def test_node_builds_a_mesh_for_the_current_frame(node, tmp_path):
         block = fake_maya.DataBlock(
             cacheFile=file, time=fake_maya.MTime(time), startFrame=5,
             cachedFrames=frames, particleRadius=0.5, particleShape=shape,
+            surfaceSmoothing=1.0, surfaceDetail=1.0,
         )  # fmt: skip
         node.compute(node.out_mesh, block)
         return block.output.value
 
     mesh = compute(6)
-    assert mesh.points.shape == (24, 3) and len(mesh.triangles) == 32
+    assert mesh.points.shape == (24, 3) and len(mesh.faces) == 32
     np.testing.assert_allclose(mesh.points.mean(axis=0), 10)
     np.testing.assert_allclose(compute(6.5).points.mean(axis=0), 15)
     np.testing.assert_allclose(compute(7, frames=2).points.mean(axis=0), 10)
-    assert len(compute(7, shape=2).triangles) == 320
+    assert len(compute(7, shape=2).faces) == 320
+    surface = compute(6, shape=3)
+    assert surface.faces.shape[1] == 4
+    np.testing.assert_allclose(surface.points.mean(axis=0), 10, atol=1e-3)
     assert not hasattr(compute(6, file=""), "points")
     assert not hasattr(compute(6, file="missing.npy"), "points")
     node.compute("something else", None)  # is ignored

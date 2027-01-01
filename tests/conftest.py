@@ -18,6 +18,7 @@ class MemoryScene(SceneAdapter):
         self.fluid = None
         self.frames = []
         self.colour = None
+        self.shape = None
         self.assets = []
         self.guides = None
         self.bounds = None
@@ -33,6 +34,9 @@ class MemoryScene(SceneAdapter):
 
     def set_colour(self, colour):
         self.colour = colour
+
+    def set_shape(self, shape, smoothing, detail):
+        self.shape = (shape, smoothing, detail)
 
     def delete_fluid(self):
         found, self.fluid = self.fluid is not None, None

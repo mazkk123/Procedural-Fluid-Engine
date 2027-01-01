@@ -40,6 +40,8 @@ class SimulationSettings:
     particle_size: float = 1.0
     neighbour_range: float = 2.0
     particle_shape: str = "Smooth"
+    surface_smoothing: float = 1.5
+    surface_detail: float = 1.0
 
     # Simulation
     start_frame: int = 1
