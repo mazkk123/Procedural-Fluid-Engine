@@ -50,6 +50,18 @@ class FluidSolver(ABC):
             elapsed = self.frame_duration if step == remaining else elapsed + step
             yield elapsed / self.frame_duration
 
+    def calibrate_mass(self) -> None:
+        """Make the starting arrangement neither compressed nor stretched.
+
+        Otherwise the fluid would swell as soon as it is let go.
+        """
+        usual = np.percentile(self.measure_density(), 90)
+        self.mass *= self.rest_density / usual
+
+    @abstractmethod
+    def measure_density(self) -> np.ndarray:
+        """Density at every particle, as things are now."""
+
     @abstractmethod
     def _stable_step(self) -> float:
         """Longest time step that is safe for the current state."""
@@ -57,6 +69,15 @@ class FluidSolver(ABC):
     @abstractmethod
     def _substep(self, step: float) -> None:
         """Advance ``positions`` by ``step`` seconds."""
+
+
+def stable_step(velocities, radius, sound_speed, diffusion) -> float:
+    """Longest step in which nothing crosses too much of the kernel radius."""
+    fastest = np.sqrt(np.einsum("ij,ij->i", velocities, velocities).max())
+    step = 0.4 * radius / (sound_speed + fastest)
+    if diffusion:
+        step = min(step, 0.1 * radius**2 / diffusion)
+    return step
 
 
 class SPHSolver(FluidSolver):
@@ -139,14 +160,29 @@ class SPHSolver(FluidSolver):
             **options
         )
 
+    @property
+    def rest_density(self):
+        return self.state.rest_density
+
+    @property
+    def mass(self):
+        return self.state.mass
+
+    @mass.setter
+    def mass(self, value):
+        self.state.mass = float(value)
+
+    def measure_density(self):
+        pairs = self.search.find(self.positions)
+        return self._density(pairs, self.kernel.evaluate(pairs.distance))
+
     def _stable_step(self):
-        velocities = self.state.velocities
-        fastest = np.sqrt(np.einsum("ij,ij->i", velocities, velocities).max())
-        step = 0.4 * self.radius / (self.sound_speed + fastest)
-        if self.viscosity:
-            diffusion = self.viscosity / self.state.rest_density
-            step = min(step, 0.1 * self.radius**2 / diffusion)
-        return step
+        return stable_step(
+            self.state.velocities,
+            self.radius,
+            self.sound_speed,
+            self.viscosity / self.state.rest_density,
+        )
 
     def _substep(self, step):
         state = self.state

@@ -17,9 +17,8 @@ except ImportError:
     sys.path.append(os.path.join(os.path.dirname(_here), "scripts"))
 
 from fluid_engine.cache import CacheReader
+from fluid_engine.representations import REPRESENTATIONS, DisplayOptions
 from fluid_engine.shapes import PARTICLE_SHAPES
-
-SHAPES = list(PARTICLE_SHAPES.items())
 
 
 def maya_useNewAPI():
@@ -36,6 +35,7 @@ class FluidParticleCache(om.MPxNode):
         self._reader = None
         self._topology_key = None
         self._topology = None
+        self._representations = [kind() for kind in REPRESENTATIONS.values()]
 
     @staticmethod
     def creator():
@@ -58,9 +58,25 @@ class FluidParticleCache(om.MPxNode):
         number.setMin(0.0)
         number.keyable = True
 
+        cls.spacing = number.create("particleSpacing", "psp", kinds.kFloat, 0.1)
+        number.setMin(0.0001)
+        cls.detail = number.create("surfaceDetail", "sd", kinds.kFloat, 1.5)
+        number.setMin(0.5)
+        number.setMax(4.0)
+        cls.smoothing = number.create("surfaceSmoothing", "ss", kinds.kInt, 2)
+        number.setMin(0)
+        number.setMax(50)
+
+        cls.percent = number.create("displayPercent", "dp", kinds.kInt, 100)
+        number.setMin(1)
+        number.setMax(100)
+
         enum = om.MFnEnumAttribute()
         cls.shape = enum.create("particleShape", "ps", 0)
-        for index, (name, _) in enumerate(SHAPES):
+        for index, name in enumerate(PARTICLE_SHAPES):
+            enum.addField(name, index)
+        cls.display_as = enum.create("displayAs", "da", 0)
+        for index, name in enumerate(REPRESENTATIONS):
             enum.addField(name, index)
 
         cls.out_mesh = typed.create("outMesh", "om", om.MFnData.kMesh)
@@ -74,6 +90,11 @@ class FluidParticleCache(om.MPxNode):
             cls.cached_frames,
             cls.radius,
             cls.shape,
+            cls.percent,
+            cls.spacing,
+            cls.detail,
+            cls.smoothing,
+            cls.display_as,
         )
         for attribute in inputs + (cls.out_mesh,):
             cls.addAttribute(attribute)
@@ -97,12 +118,16 @@ class FluidParticleCache(om.MPxNode):
             except (OSError, ValueError) as error:
                 om.MGlobal.displayWarning("Cannot read fluid cache: {}".format(error))
             else:
-                self._fill(
-                    data,
-                    centres,
-                    block.inputValue(self.radius).asFloat(),
-                    block.inputValue(self.shape).asShort(),
+                options = DisplayOptions(
+                    spacing=block.inputValue(self.spacing).asFloat(),
+                    radius=block.inputValue(self.radius).asFloat(),
+                    shape=block.inputValue(self.shape).asShort(),
+                    percent=block.inputValue(self.percent).asInt(),
+                    surface_detail=block.inputValue(self.detail).asFloat(),
+                    surface_smoothing=block.inputValue(self.smoothing).asInt(),
                 )
+                kind = block.inputValue(self.display_as).asShort()
+                self._fill(data, self._representations[kind].build(centres, options))
         handle = block.outputValue(self.out_mesh)
         handle.setMObject(data)
         handle.setClean()
@@ -113,32 +138,25 @@ class FluidParticleCache(om.MPxNode):
             self._path = path
         return self._reader
 
-    def _fill(self, data, centres, radius, shape_index):
-        shape = SHAPES[shape_index][1]
-        counts, connects, normals, vertex_ids = self._build_topology(
-            shape_index, len(centres)
-        )
-        points = om.MPointArray(shape.points(centres, radius).tolist())
-        mesh = om.MFnMesh()
-        mesh.create(points, counts, connects, parent=data)
-        # Outward normals make the few triangles shade like a sphere.
-        mesh.setVertexNormals(normals, vertex_ids)
-
-    def _build_topology(self, shape_index, count):
-        """Everything about the mesh that stays the same from frame to frame."""
-        key = (shape_index, count)
-        if key != self._topology_key:
-            shape = SHAPES[shape_index][1]
-            triangles = shape.triangles(count)
-            vertices = len(shape.vertices) * count
+    def _fill(self, data, mesh_data):
+        """Copy a mesh into Maya's own data types."""
+        if not len(mesh_data.points):
+            return
+        key = mesh_data.topology_key
+        if key is None or key != self._topology_key:
+            count, corners = mesh_data.faces.shape
             self._topology = (
-                om.MIntArray([3] * len(triangles)),
-                om.MIntArray(triangles.ravel().tolist()),
-                om.MVectorArray(shape.vertices.tolist() * count),
-                om.MIntArray(list(range(vertices))),
+                om.MIntArray([corners] * count),
+                om.MIntArray(mesh_data.faces.ravel().tolist()),
+                om.MVectorArray(mesh_data.normals.tolist()),
+                om.MIntArray(list(range(len(mesh_data.points)))),
             )
             self._topology_key = key
-        return self._topology
+        counts, connects, normals, vertex_ids = self._topology
+        points = om.MPointArray(mesh_data.points.tolist())
+        mesh = om.MFnMesh()
+        mesh.create(points, counts, connects, parent=data)
+        mesh.setVertexNormals(normals, vertex_ids)
 
 
 def initializePlugin(plugin):

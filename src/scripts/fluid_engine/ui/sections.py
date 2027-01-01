@@ -1,15 +1,17 @@
 """The steps of the panel, in the order they are used."""
 from __future__ import annotations
 
-import os
 from abc import ABC, abstractmethod
-from typing import Callable, Dict
+from typing import Callable, Dict, List
 
 from ..core.colliders import COLLIDERS
 from ..core.emitters import DISTRIBUTIONS, EMITTERS
+from ..lighting import LIGHT_RIGS
+from ..representations import REPRESENTATIONS
 from ..scene.assets import Asset, assets_of_kind
 from ..settings import (
     COFFEE_ROASTS,
+    COMFORTABLE_VIEWPORT_PARTICLES,
     FLUID_PRESETS,
     MAX_PARTICLES,
     MIN_PARTICLES,
@@ -25,53 +27,73 @@ from .fields import (
     NumberField,
     VectorField,
 )
+from .glyphs import (
+    BoxGlyph,
+    CupGlyph,
+    CylinderGlyph,
+    DotsGlyph,
+    DropGlyph,
+    FloorGlyph,
+    SpotGlyph,
+    StudioGlyph,
+    SunGlyph,
+    TankGlyph,
+    WaveGlyph,
+)
 from .qt import QtCore, QtGui, QtWidgets
+from .widgets import StepHeader
 
 
 class Section(ABC):
     """A collapsible step that edits part of the settings.
 
     ``fields`` maps the name of a setting to the field that edits it, so that
-    loading and storing work without any code in the subclasses.
+    loading and storing work without any code in the subclasses. Fields added
+    as ``advanced`` stay out of sight until the user asks for more options.
     """
 
     title = ""
     expanded = True
 
-    def __init__(self):
+    def __init__(self, number: int):
         self.on_change: Callable[[], None] = lambda: None
         self.fields: Dict[str, Field] = {}
+        self._advanced: List[QtWidgets.QWidget] = []
+        self._irrelevant: List[QtWidgets.QWidget] = []
         self.widget = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(self.widget)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.header = QtWidgets.QToolButton()
-        self.header.setObjectName("sectionHeader")
-        self.header.setText(self.title)
-        self.header.setCheckable(True)
-        self.header.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-        self.header.setSizePolicy(
-            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
-        )
-        self.header.toggled.connect(self._set_expanded)
+        self.header = StepHeader(number, self.title)
         layout.addWidget(self.header)
-
         self.body = QtWidgets.QWidget()
         self.form = QtWidgets.QFormLayout(self.body)
-        self.form.setContentsMargins(10, 8, 6, 12)
+        self.form.setContentsMargins(8, 8, 4, 10)
         self.form.setSpacing(6)
         self.form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         layout.addWidget(self.body)
 
+        self.more = QtWidgets.QPushButton()
+        self.more.setObjectName("link")
+        self.more.setCheckable(True)
+        self.more.toggled.connect(lambda *_: self._update_rows())
         self._build()
+        self.form.addRow("", self.more)
+        self._update_rows()
+
+        self.header.toggled.connect(self.body.setVisible)
         self.header.setChecked(self.expanded)
-        self._set_expanded(self.expanded)
+        self.body.setVisible(self.expanded)
 
     @abstractmethod
     def _build(self) -> None:
         """Add this section's fields to the form."""
+
+    @abstractmethod
+    def describe(self) -> str:
+        """The current choice in a few words, for the header."""
 
     def refresh(self) -> None:
         """Update anything that depends on the current values."""
@@ -79,7 +101,7 @@ class Section(ABC):
     def load(self, settings: SimulationSettings) -> None:
         for name, field in self.fields.items():
             field.set(getattr(settings, name))
-        self.refresh()
+        self._refresh()
 
     def store(self, settings: SimulationSettings) -> None:
         for name, field in self.fields.items():
@@ -91,10 +113,13 @@ class Section(ABC):
             self.fields[name].set(value)
         self._changed()
 
-    def add(self, name: str, field: Field) -> Field:
+    def add(self, name: str, field: Field, advanced=False) -> Field:
         """Add a field that edits the setting called ``name``."""
         self.fields[name] = field
-        return self.add_extra(field, self._changed)
+        self.add_extra(field, self._changed)
+        if advanced:
+            self._advanced.append(field.widget)
+        return field
 
     def add_extra(self, field: Field, on_change: Callable[[], None]) -> Field:
         """Add a field that is a shortcut rather than a setting of its own."""
@@ -110,39 +135,67 @@ class Section(ABC):
         button.clicked.connect(lambda *_: action())
         self.form.addRow("", button)
 
-    def set_visible(self, field: Field, visible: bool) -> None:
-        field.widget.setVisible(visible)
-        self.form.labelForField(field.widget).setVisible(visible)
+    def set_relevant(self, field: Field, relevant: bool) -> None:
+        """Hide a field completely while it has no effect."""
+        if field.widget in self._irrelevant:
+            self._irrelevant.remove(field.widget)
+        if not relevant:
+            self._irrelevant.append(field.widget)
 
     def _changed(self) -> None:
-        self.refresh()
+        self._refresh()
         self.on_change()
 
-    def _set_expanded(self, expanded: bool) -> None:
-        self.body.setVisible(expanded)
-        self.header.setArrowType(
-            QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow
+    def _refresh(self) -> None:
+        self.refresh()
+        self.header.set_summary(self.describe())
+        self._update_rows()
+
+    def _update_rows(self) -> None:
+        self.more.setVisible(
+            any(widget not in self._irrelevant for widget in self._advanced)
         )
+        self.more.setText(
+            "Fewer options" if self.more.isChecked() else "More options..."
+        )
+        for row in range(self.form.rowCount()):
+            label = self.form.itemAt(row, QtWidgets.QFormLayout.LabelRole)
+            item = self.form.itemAt(row, QtWidgets.QFormLayout.FieldRole)
+            if label is None or item is None:
+                continue
+            widget = item.widget()
+            shown = widget not in self._irrelevant and (
+                self.more.isChecked() or widget not in self._advanced
+            )
+            widget.setVisible(shown)
+            label.widget().setVisible(shown)
 
 
 class ContainerSection(Section):
     """The models in the scene and the walls the fluid collides with."""
 
-    title = "1  Container"
+    title = "Container"
 
     def __init__(
-        self, load_asset: Callable[[Asset], bool], fit_selection: Callable[[], None]
+        self,
+        number: int,
+        load_asset: Callable[[Asset], bool],
+        fit_selection: Callable[[], None],
     ):
         self._load_asset = load_asset
         self._fit_selection = fit_selection
-        super().__init__()
+        super().__init__(number)
 
     def _build(self):
-        self._add_assets("Machine", "machine")
-        self._add_assets("Cup", "cup")
+        self._add_assets()
         self.type = self.add(
             "container_type",
-            ChoiceField("Collide with", COLLIDERS, "Shape of the invisible walls."),
+            ChoiceField(
+                "Walls",
+                COLLIDERS,
+                "The invisible shape that holds the fluid.",
+                {"Cup": CupGlyph(), "Box": TankGlyph(), "Floor only": FloorGlyph()},
+            ),
         )
         self.add_button(
             "Fit to selected object",
@@ -150,45 +203,51 @@ class ContainerSection(Section):
             "The walls do not follow the object if you move it afterwards.",
             self._fit_selection,
         )
-        self.add(
-            "container_center",
-            VectorField("Floor centre", "Middle of the container's floor."),
-        )
         self.bottom = self.add(
             "container_radius",
-            NumberField("Base radius", 0.05, 20.0, tip="Half the width at the floor."),
+            NumberField(
+                "Base radius", 0.05, 20.0, 2, "Half the width at the floor.", power=2
+            ),
+            advanced=True,
         )
         self.top = self.add(
             "container_top_radius",
-            NumberField("Rim radius", 0.05, 20.0, tip="Half the width at the rim."),
+            NumberField(
+                "Rim radius", 0.05, 20.0, 2, "Half the width at the rim.", power=2
+            ),
+            advanced=True,
         )
         self.tall = self.add(
             "container_height",
-            NumberField("Height", 0.05, 40.0, tip="From the floor to the rim."),
+            NumberField("Height", 0.05, 40.0, 2, "From floor to rim.", power=2),
+            advanced=True,
+        )
+        self.add(
+            "container_center",
+            VectorField("Floor centre", "Middle of the container's floor."),
+            advanced=True,
         )
 
-    def _add_assets(self, label, kind):
+    def _add_assets(self):
         holder = QtWidgets.QWidget()
         layout = QtWidgets.QHBoxLayout(holder)
         layout.setContentsMargins(0, 0, 0, 0)
-        for asset in assets_of_kind(kind):
+        # Models that are not on disk are left out rather than shown disabled.
+        for asset in assets_of_kind("machine") + assets_of_kind("cup"):
+            if not asset.available:
+                continue
             button = QtWidgets.QToolButton()
             button.setText(asset.name)
             button.setIcon(QtGui.QIcon(asset.thumbnail_path))
             button.setIconSize(QtCore.QSize(48, 48))
             button.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
-            button.setEnabled(asset.available)
             button.setToolTip(
-                "Load the {} into the scene.".format(asset.name.lower())
-                if asset.available
-                else "Not installed: artefacts/MayaScene/{} is missing.".format(
-                    os.path.basename(asset.model)
-                )
+                "Add the {} to the scene.".format(asset.name.lower())
             )
             button.clicked.connect(lambda *_, a=asset: self._asset_clicked(a))
             layout.addWidget(button)
         layout.addStretch(1)
-        self.form.addRow(label, holder)
+        self.form.addRow(QtWidgets.QLabel("Add model"), holder)
 
     def _asset_clicked(self, asset):
         if self._load_asset(asset) and asset.settings:
@@ -196,30 +255,67 @@ class ContainerSection(Section):
 
     def refresh(self):
         kind = self.type.get()
-        self.set_visible(self.bottom, kind != "Floor only")
-        self.set_visible(self.top, kind == "Cup")
-        self.set_visible(self.tall, kind != "Floor only")
+        self.set_relevant(self.bottom, kind != "Floor only")
+        self.set_relevant(self.top, kind == "Cup")
+        self.set_relevant(self.tall, kind != "Floor only")
+
+    def describe(self):
+        if self.type.get() == "Floor only":
+            return "Floor only"
+        return "{}, {:g} high".format(self.type.get(), self.tall.get())
 
 
 class FluidSection(Section):
     """What the liquid is and how it behaves."""
 
-    title = "2  Fluid"
+    title = "Fluid"
 
     def _build(self):
         self.preset = self.add_extra(
-            ChoiceField("Liquid", FLUID_PRESETS, "Sets every value in this step."),
+            ChoiceField(
+                "Liquid",
+                FLUID_PRESETS,
+                "Sets every value in this step.",
+                {name: DropGlyph(p.colour) for name, p in FLUID_PRESETS.items()},
+            ),
             self._preset_chosen,
         )
         self.roast = self.add_extra(
-            ChoiceField("Roast", COFFEE_ROASTS, "Sets the colour of the coffee."),
+            ChoiceField(
+                "Roast",
+                COFFEE_ROASTS,
+                "Sets the colour of the coffee.",
+                {name: DropGlyph(colour) for name, colour in COFFEE_ROASTS.items()},
+            ),
             self._roast_chosen,
         )
-        self.add("colour", ColourField("Colour", "Colour of the particles."))
+        self.add("colour", ColourField("Colour", "Click to pick another colour."))
+        self.add(
+            "clarity",
+            NumberField(
+                "Clarity",
+                0.0,
+                1.0,
+                2,
+                "How see-through the liquid is when it is shown as a surface.",
+                ends=("Solid", "Clear"),
+            ),
+        )
         self.add(
             "viscosity",
             NumberField(
-                "Viscosity", 0.0, 10.0, tip="Higher is thicker, like syrup."
+                "Thickness", 0.0, 10.0, 2, "Viscosity.", ends=("Runny", "Syrupy")
+            ),
+        )
+        self.add(
+            "bounciness",
+            NumberField(
+                "Bounce",
+                0.0,
+                1.0,
+                2,
+                "Speed kept after hitting a wall.",
+                ends=("Dead", "Lively"),
             ),
         )
         self.add(
@@ -229,17 +325,10 @@ class FluidSection(Section):
                 0.0,
                 0.5,
                 4,
-                "Higher pulls the fluid together into droplets.",
+                "How strongly the fluid pulls itself into droplets.",
+                ends=("Spreads", "Beads"),
             ),
-        )
-        self.add(
-            "bounciness",
-            NumberField(
-                "Bounciness",
-                0.0,
-                1.0,
-                tip="Speed kept after hitting a wall. 0 does not bounce at all.",
-            ),
+            advanced=True,
         )
         self.add(
             "buoyancy",
@@ -247,8 +336,11 @@ class FluidSection(Section):
                 "Buoyancy",
                 0.0,
                 5.0,
-                tip="Lifts loose particles off the surface, like vapour.",
+                2,
+                "Lifts loose particles off the surface.",
+                ends=("Liquid", "Vapour"),
             ),
+            advanced=True,
         )
         self.add(
             "stiffness",
@@ -256,8 +348,11 @@ class FluidSection(Section):
                 "Stiffness",
                 0.5,
                 10.0,
-                tip="Resistance to being squashed. Higher is slower to simulate.",
+                2,
+                "Resistance to being squashed. Higher is slower to simulate.",
+                ends=("Squashy", "Firm"),
             ),
+            advanced=True,
         )
         self.add(
             "density",
@@ -266,9 +361,11 @@ class FluidSection(Section):
                 100.0,
                 2000.0,
                 1,
-                "Heavier fluids are less affected by viscosity and hold together "
+                "Heavier fluids are less affected by thickness and hold together "
                 "more strongly.",
+                ends=("Light", "Heavy"),
             ),
+            advanced=True,
         )
 
     def _preset_chosen(self):
@@ -293,28 +390,54 @@ class FluidSection(Section):
             ):
                 match = name
         self.preset.set(match)
-        self.set_visible(self.roast, match == "Coffee")
+        self.set_relevant(self.roast, match == "Coffee")
+
+    def describe(self):
+        return self.preset.get() or "Custom"
 
 
 class EmitterSection(Section):
     """Where the fluid starts."""
 
-    title = "3  Emitter"
+    title = "Starting shape"
 
-    def __init__(self, centre_over_container: Callable[[], None]):
+    def __init__(self, number: int, centre_over_container: Callable[[], None]):
         self._centre = centre_over_container
-        super().__init__()
+        super().__init__(number)
 
     def _build(self):
-        self.add("emitter_shape", ChoiceField("Shape", EMITTERS))
         self.add(
-            "distribution",
+            "emitter_shape",
             ChoiceField(
-                "Spread", DISTRIBUTIONS, "Neat rows, or a natural looking scatter."
+                "Shape",
+                EMITTERS,
+                "The block of fluid at the first frame.",
+                {"Cylinder": CylinderGlyph(), "Box": BoxGlyph()},
             ),
         )
         self.add(
-            "emitter_center", VectorField("Centre", "Middle of the block of fluid.")
+            "emitter_radius",
+            NumberField(
+                "Width",
+                0.05,
+                20.0,
+                2,
+                "Half the width of the fluid.",
+                ends=("Narrow", "Wide"),
+                power=2,
+            ),
+        )
+        self.add(
+            "emitter_height",
+            NumberField(
+                "Height",
+                0.05,
+                40.0,
+                2,
+                "Taller means more fluid.",
+                ends=("Short", "Tall"),
+                power=2,
+            ),
         )
         self.add_button(
             "Centre over container",
@@ -323,60 +446,66 @@ class EmitterSection(Section):
             self._centre,
         )
         self.add(
-            "emitter_radius",
-            NumberField("Radius", 0.05, 20.0, tip="Half the width of the fluid."),
+            "distribution",
+            ChoiceField(
+                "Spread",
+                DISTRIBUTIONS,
+                "Neat rows, or a natural looking scatter.",
+                {"Uniform": DotsGlyph(False), "Random": DotsGlyph(True)},
+            ),
+            advanced=True,
         )
         self.add(
-            "emitter_height",
-            NumberField("Height", 0.05, 40.0, tip="Height of the block of fluid."),
+            "emitter_center",
+            VectorField("Centre", "Middle of the block of fluid."),
+            advanced=True,
         )
         self.add(
             "initial_velocity",
             VectorField("Velocity", "Speed and direction at the first frame."),
+            advanced=True,
+        )
+
+    def describe(self):
+        return "{}, {:g} high".format(
+            self.fields["emitter_shape"].get(), self.fields["emitter_height"].get()
         )
 
 
 class ParticleSection(Section):
-    """How many particles there are and how they look."""
+    """How many particles there are."""
 
-    title = "4  Particles"
+    title = "Detail"
+
+    def __init__(self, number: int, limit_drawing: Callable[[int], None]):
+        self._limit_drawing = limit_drawing
+        super().__init__(number)
 
     def _build(self):
+        captions = {
+            name: "{:g}k".format(count / 1000.0)
+            for name, count in QUALITY_LEVELS.items()
+        }
         self.quality = self.add_extra(
             ChoiceField(
                 "Quality",
                 QUALITY_LEVELS,
                 "Start with a draft, then raise the quality for the final result.",
+                captions=captions,
             ),
             self._quality_chosen,
         )
         self.add(
             "particle_count",
             NumberField(
-                "Count",
+                "Particles",
                 MIN_PARTICLES,
                 MAX_PARTICLES,
                 0,
                 "More particles add detail to the same amount of fluid.\n"
                 "Their size and mass adjust by themselves.",
-            ),
-        )
-        self.add(
-            "particle_size",
-            NumberField(
-                "Size",
-                0.1,
-                3.0,
-                tip="Drawn size only. At 1 neighbouring particles just touch.",
-            ),
-        )
-        self.add(
-            "particle_shape",
-            ChoiceField(
-                "Shape",
-                PARTICLE_SHAPES,
-                "Fast plays back quickest with many particles.\n"
-                "Render is the roundest.",
+                ends=("Quick", "Detailed"),
+                power=4,
             ),
         )
         self.add(
@@ -385,37 +514,212 @@ class ParticleSection(Section):
                 "Cluster radius",
                 1.5,
                 3.0,
-                tip="How far particles affect each other, in particle spacings.\n"
-                "Higher is smoother but slower.",
+                2,
+                "How far particles affect each other, in particle spacings.",
+                ends=("Quick", "Smooth"),
             ),
+            advanced=True,
         )
 
     def _quality_chosen(self):
-        self.set_values({"particle_count": QUALITY_LEVELS[self.quality.get()]})
+        count = QUALITY_LEVELS[self.quality.get()]
+        percent = min(100, 100 * COMFORTABLE_VIEWPORT_PARTICLES // count)
+        self.set_values({"particle_count": count})
+        self._limit_drawing(percent)
 
     def refresh(self):
         count = self.fields["particle_count"].get()
         names = [name for name, value in QUALITY_LEVELS.items() if value == count]
         self.quality.set(names[0] if names else None)
 
+    def describe(self):
+        return "{:,} particles".format(self.fields["particle_count"].get())
+
 
 class SimulationSection(Section):
     """Timing and world settings."""
 
-    title = "5  Timing"
+    title = "Timing"
     expanded = False
 
     def _build(self):
-        self.add("start_frame", FrameField("Start frame", -100000, 100000))
         self.add("frame_count", FrameField("Frames", 2, 2000, "Length of the result."))
         self.add(
             "time_step",
             NumberField(
-                "Seconds per frame",
+                "Speed",
                 0.001,
                 0.05,
                 3,
-                "Lower is slow motion. Higher is faster fluid, but takes longer.",
+                "Simulated seconds per frame. Faster takes longer to simulate.",
+                ends=("Slow motion", "Fast"),
             ),
         )
-        self.add("gravity", VectorField("Gravity", "Normally 0, -9.8, 0."))
+        self.add(
+            "start_frame", FrameField("Start frame", -100000, 100000), advanced=True
+        )
+        self.add(
+            "gravity", VectorField("Gravity", "Normally 0, -9.8, 0."), advanced=True
+        )
+
+    def describe(self):
+        return "{} frames".format(self.fields["frame_count"].get())
+
+
+class LookSection(Section):
+    """How the result is drawn. Everything here works without simulating again."""
+
+    title = "Look"
+
+    def __init__(self, number: int, copy_mesh: Callable[[], None]):
+        self._copy_mesh = copy_mesh
+        super().__init__(number)
+
+    def _build(self):
+        self.kind = self.add(
+            "display_as",
+            ChoiceField(
+                "Show as",
+                REPRESENTATIONS,
+                "Separate particles, or one continuous liquid mesh.\n"
+                "You can switch at any time without simulating again.",
+                {"Particles": DotsGlyph(True), "Surface": WaveGlyph()},
+            ),
+        )
+        self.particle_fields = [
+            self.add(
+                "particle_size",
+                NumberField(
+                    "Size",
+                    0.1,
+                    3.0,
+                    2,
+                    "At 1 neighbouring particles just touch.",
+                    ends=("Fine", "Chunky"),
+                ),
+            ),
+            self.add(
+                "viewport_percent",
+                NumberField(
+                    "Shown",
+                    1,
+                    100,
+                    0,
+                    "Percentage of the particles to draw. Lower it for smooth\n"
+                    "playback and set it back to 100 before rendering.",
+                    ends=("Fast playback", "All"),
+                ),
+            ),
+            self.add(
+                "particle_shape",
+                ChoiceField(
+                    "Shape",
+                    PARTICLE_SHAPES,
+                    "How round each particle is.",
+                    captions={
+                        name: "{} faces".format(len(shape.faces))
+                        for name, shape in PARTICLE_SHAPES.items()
+                    },
+                ),
+                advanced=True,
+            ),
+        ]
+        self.surface_fields = [
+            self.add(
+                "surface_detail",
+                NumberField(
+                    "Mesh detail",
+                    0.5,
+                    4.0,
+                    2,
+                    "Polygons per particle. Higher plays back more slowly.",
+                    ends=("Coarse", "Fine"),
+                ),
+            ),
+            self.add(
+                "surface_smoothing",
+                NumberField(
+                    "Smoothing",
+                    0,
+                    20,
+                    0,
+                    "Evens out bumps. A lot of it also shrinks small droplets.",
+                    ends=("Bumpy", "Glassy"),
+                ),
+            ),
+        ]
+        self.add_button(
+            "Copy this frame to a mesh",
+            "Make an ordinary mesh of the fluid as it is now,\n"
+            "which you can model, sculpt or export.",
+            self._copy_mesh,
+        )
+
+    def refresh(self):
+        surface = self.kind.get() == "Surface"
+        for field in self.particle_fields:
+            self.set_relevant(field, not surface)
+        for field in self.surface_fields:
+            self.set_relevant(field, surface)
+
+    def describe(self):
+        return self.kind.get()
+
+
+class LightSection(Section):
+    """Ready-made lighting for the setup."""
+
+    title = "Lights"
+
+    def __init__(
+        self, number: int, create: Callable[[], None], remove: Callable[[], None]
+    ):
+        self._create, self._remove = create, remove
+        super().__init__(number)
+
+    def _build(self):
+        self.add(
+            "light_rig",
+            ChoiceField(
+                "Setup",
+                LIGHT_RIGS,
+                "Studio: key, fill and rim light.\n"
+                "Sunlight: hard, with a little blue sky.\n"
+                "Spotlight: a single light from above.",
+                {
+                    "Studio": StudioGlyph(),
+                    "Sunlight": SunGlyph(),
+                    "Spotlight": SpotGlyph(),
+                },
+            ),
+        )
+        self.add(
+            "light_brightness",
+            NumberField("Brightness", 0.0, 5.0, 2, ends=("Dim", "Bright"), power=2),
+        )
+        self.add(
+            "light_warmth",
+            NumberField("Colour", -1.0, 1.0, 2, ends=("Cool", "Warm")),
+        )
+        self.add(
+            "light_angle",
+            NumberField(
+                "Direction",
+                -180.0,
+                180.0,
+                0,
+                "Turns all of the lights around the setup.",
+                ends=("Left", "Right"),
+            ),
+        )
+        self.add_button(
+            "Create lights",
+            "Add these lights to the scene and use them in the viewport.\n"
+            "Changing a value above then replaces them, including any changes\n"
+            "you made to them by hand.",
+            self._create,
+        )
+        self.add_button("Remove lights", "Remove only these lights.", self._remove)
+
+    def describe(self):
+        return self.fields["light_rig"].get()

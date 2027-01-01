@@ -54,6 +54,17 @@ def test_simulating_twice_leaves_one_fluid(cmds, maya_scene):
     assert cmds.links["coffeeWorks_fluidShape.inMesh"].endswith(".outMesh")
     assert cmds.members["coffeeWorks_fluid_SG"] == ("coffeeWorks_fluidShape",)
 
+    settings.colour, settings.viewport_percent = (1, 0, 0), 40
+    settings.display_as, settings.particle_size = "Surface", 2.0
+    maya_scene.update_look(settings)
+    assert cmds.attrs["coffeeWorks_fluid_material.color"] == (1, 0, 0)
+    assert cmds.attrs["coffeeWorks_fluid_cache.displayPercent"] == 40
+    assert cmds.attrs["coffeeWorks_fluid_cache.displayAs"] == 1
+    assert cmds.attrs["coffeeWorks_fluid_material.transparency"] == (0.5, 0.5, 0.5)
+    spacing = cmds.attrs["coffeeWorks_fluid_cache.particleSpacing"]
+    radius = cmds.attrs["coffeeWorks_fluid_cache.particleRadius"]
+    assert radius == pytest.approx(spacing)
+
     session.start(settings)
     assert cmds.nodes == first
     assert cmds.attrs["coffeeWorks_fluid_cache.cacheFile"] != path
@@ -90,10 +101,12 @@ def test_node_builds_a_mesh_for_the_current_frame(node, tmp_path):
     for frame in range(3):
         writer.write(frame, np.full((4, 3), 10.0 * frame))
 
-    def compute(time, shape=0, frames=3, file=path):
+    def compute(time, shape=0, frames=3, file=path, percent=100, kind=0):
         block = fake_maya.DataBlock(
             cacheFile=file, time=fake_maya.MTime(time), startFrame=5,
             cachedFrames=frames, particleRadius=0.5, particleShape=shape,
+            displayPercent=percent, displayAs=kind, particleSpacing=1.0,
+            surfaceDetail=2.0, surfaceSmoothing=1,
         )  # fmt: skip
         node.compute(node.out_mesh, block)
         return block.output.value
@@ -104,6 +117,12 @@ def test_node_builds_a_mesh_for_the_current_frame(node, tmp_path):
     np.testing.assert_allclose(compute(6.5).points.mean(axis=0), 15)
     np.testing.assert_allclose(compute(7, frames=2).points.mean(axis=0), 10)
     assert len(compute(7, shape=2).triangles) == 320
+    assert len(compute(7, percent=50).triangles) == 16
+    assert len(compute(7, percent=1).triangles) == 8
+    surface = compute(6, kind=1)
+    assert surface.triangles.shape[1] == 4
+    np.testing.assert_allclose(surface.points.mean(axis=0), 10, atol=1e-6)
+    assert len(compute(6).triangles) == 32  # and back to particles again
     assert not hasattr(compute(6, file=""), "points")
     assert not hasattr(compute(6, file="missing.npy"), "points")
     node.compute("something else", None)  # is ignored
@@ -125,6 +144,7 @@ def test_dock_opens_once_and_reopens_after_closing(cmds, monkeypatch):
 
     import fluid_engine
 
+    monkeypatch.setattr("fluid_engine.dependencies.ensure_packages", lambda: True)
     panel = fluid_engine.show()
     assert window.layout().count() == 1
     assert fluid_engine.show() is panel and window.layout().count() == 1
@@ -148,3 +168,72 @@ def test_installer_writes_a_module_file(tmp_path):
     with open(path) as module_file:
         text = module_file.read()
     assert text == "+ ProceduralFluidEngine 2.0 /my tools/engine/src\n"
+
+
+@pytest.mark.parametrize(
+    "present,answer,broken,runs,installed",
+    [
+        ({"numpy", "numba"}, None, (), True, []),
+        ({"numpy"}, "Install", (), True, ["numba"]),
+        ({"numpy"}, "Not now", (), True, []),
+        ({"numpy"}, "Install", ("numba",), True, []),
+        (set(), "Install", (), True, ["numpy", "numba"]),
+        (set(), "Install", ("numba",), True, ["numpy"]),
+        (set(), "Install", ("numba", "numpy"), False, []),
+        (set(), "Not now", (), False, []),
+    ],
+)
+def test_setup(cmds, monkeypatch, present, answer, broken, runs, installed):
+    from fluid_engine import dependencies
+
+    present, done, questions = set(present), [], []
+
+    def install(*packages):
+        names = [package.split("==")[0] for package in packages]
+        if set(names) & set(broken):
+            raise RuntimeError("Could not install.")
+        new = [name for name in names if name not in present]
+        done.extend(new)
+        present.update(new)
+
+    def ask(**options):
+        questions.append(options)
+        assert answer in options["button"]
+        return answer
+
+    cmds.confirmDialog, cmds.warning = ask, cmds.calls.append
+    monkeypatch.setattr(dependencies, "install", install)
+    monkeypatch.setattr(dependencies, "has_package", lambda name: name in present)
+    monkeypatch.setattr(dependencies, "_numba_declined", False)
+    assert dependencies.ensure_packages() is runs
+    assert done == installed
+    if runs:
+        # Opening the panel again does not repeat the question.
+        assert dependencies.ensure_packages() and len(questions) <= 1
+
+
+def test_lights(cmds, maya_scene):
+    from fluid_engine.lighting import make_lights
+
+    cmds.createNode("transform", name="light_made_by_the_user")
+    cmds.selected = ["mine"]
+    settings = SimulationSettings()
+    for _ in range(2):
+        maya_scene.create_lights(make_lights(settings))
+    assert sorted(cmds.nodes.values()).count("spotLight") == 3
+    assert cmds.parents["coffeeWorks_keyLight"] == "coffeeWorks_lights"
+    assert cmds.attrs["coffeeWorks_keyLightShape.intensity"] == 1.0
+    assert cmds.viewport == "all" and cmds.selected == ["mine"] and cmds.undo is True
+    assert maya_scene.has_lights() and maya_scene.delete_lights()
+    assert list(cmds.nodes) == ["light_made_by_the_user"] and cmds.viewport == "default"
+    assert not maya_scene.has_lights() and not maya_scene.delete_lights()
+
+
+def test_copy_mesh(cmds, maya_scene):
+    with pytest.raises(RuntimeError, match="no fluid"):
+        maya_scene.copy_mesh()
+    session = FluidSession(maya_scene)
+    session.start(SimulationSettings(particle_count=100, frame_count=2))
+    copy = maya_scene.copy_mesh()
+    maya_scene.delete_fluid()
+    assert copy in cmds.nodes

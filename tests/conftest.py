@@ -16,6 +16,7 @@ class MemoryScene(SceneAdapter):
     def __init__(self, folder):
         self.folder = str(folder)
         self.fluid = None
+        self.lights = []
         self.frames = []
         self.colour = None
         self.assets = []
@@ -25,14 +26,29 @@ class MemoryScene(SceneAdapter):
     def cache_directory(self):
         return self.folder
 
-    def create_fluid(self, display):
-        self.fluid, self.frames = display, []
+    def create_fluid(self, cache, settings):
+        self.fluid, self.frames = cache, []
 
     def show_frame(self, frame, frames_done):
         self.frames.append((frame, frames_done))
 
-    def set_colour(self, colour):
-        self.colour = colour
+    def update_look(self, settings):
+        self.colour, self.look = settings.colour, settings.copy()
+
+    def copy_mesh(self):
+        if self.fluid is None:
+            raise RuntimeError("There is no fluid to copy.")
+        return "copy"
+
+    def create_lights(self, lights):
+        self.lights = lights
+
+    def has_lights(self):
+        return bool(self.lights)
+
+    def delete_lights(self):
+        found, self.lights = bool(self.lights), []
+        return found
 
     def delete_fluid(self):
         found, self.fluid = self.fluid is not None, None

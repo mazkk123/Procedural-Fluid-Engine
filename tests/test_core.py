@@ -13,7 +13,7 @@ from fluid_engine.core.forces import (
 )
 from fluid_engine.core.kernels import CohesionKernel, Kernel, Poly6Kernel
 from fluid_engine.core.neighbours import BruteForceSearch, GridSearch, NeighbourSearch
-from fluid_engine.core.solver import FluidSolver
+from fluid_engine.core.solver import FluidSolver, SPHSolver
 from fluid_engine.scene.base import SceneAdapter
 from fluid_engine.settings import FLUID_PRESETS, SimulationSettings
 from fluid_engine.shapes import PARTICLE_SHAPES, ParticleShape
@@ -115,7 +115,7 @@ def test_momentum_is_conserved_without_outside_forces():
         particle_count=300, gravity=(0, 0, 0), distribution="Random",
         container_type="Floor only", emitter_center=(0, 50, 0),
     )  # fmt: skip
-    solver = make_solver(settings)
+    solver = make_solver(settings, SPHSolver)
     for _ in range(5):
         list(solver.advance())
     assert np.abs(solver.state.velocities).max() > 0.01
@@ -124,7 +124,7 @@ def test_momentum_is_conserved_without_outside_forces():
 
 def test_free_fall_matches_gravity():
     settings = SimulationSettings(particle_count=200, emitter_center=(0.367, 40, 0.347))
-    solver = make_solver(settings)
+    solver = make_solver(settings, SPHSolver)
     for _ in range(20):
         list(solver.advance())
     assert solver.state.velocities[:, 1].mean() == pytest.approx(-9.8 * 0.2)
@@ -135,7 +135,7 @@ def test_fluid_settles_in_the_cup(stiffness, viscosity):
     settings = SimulationSettings(
         particle_count=700, stiffness=stiffness, viscosity=viscosity
     )
-    solver = make_solver(settings)
+    solver = make_solver(settings, SPHSolver)
     for _ in range(220):
         list(solver.advance())
     assert make_collider(settings).contains(solver.positions).all()
@@ -165,9 +165,50 @@ def test_fluid_does_not_rebound_off_the_floor_like_jelly():
     settings = SimulationSettings(particle_count=1000, distribution="Random")
     for name, value in FLUID_PRESETS["Coffee"].values().items():
         setattr(settings, name, value)
-    solver = make_solver(settings)
+    solver = make_solver(settings, SPHSolver)
     heights = []
     for _ in range(200):
         list(solver.advance())
         heights.append(np.median(solver.positions[:, 1]))
     assert max(heights[95:]) < 1.25 * heights[-1]
+
+
+@pytest.mark.parametrize("shape", ["Cup", "Box"])
+def test_fill_level(shape):
+    collider = COLLIDERS[shape]((0, 0, 0), 0.9, 1.3, 3.0)
+    assert collider.level(collider.volume_below(1.2)) == pytest.approx(1.2)
+    assert collider.level(2 * collider.volume) == 3.0
+
+
+def test_turbo_solver_matches_the_plain_one():
+    pytest.importorskip("numba")
+    from fluid_engine.core.turbo import TurboSPHSolver
+
+    settings = SimulationSettings(
+        particle_count=1200, distribution="Random", emitter_center=(0.367, 1.8, 0.347),
+        buoyancy=0.5, surface_tension=0.2, initial_velocity=(1, 0, 0),
+    )  # fmt: skip
+    plain = make_solver(settings, SPHSolver)
+    turbo = make_solver(settings, TurboSPHSolver)
+    for _ in range(15):
+        assert len(list(plain.advance())) == len(list(turbo.advance()))
+    assert np.abs(plain.state.velocities).max() > 1
+    np.testing.assert_allclose(turbo.positions, plain.positions, atol=1e-9)
+    np.testing.assert_allclose(turbo.velocities, plain.state.velocities, atol=1e-8)
+
+
+def test_extra_detail_does_not_make_the_fluid_splashier():
+    solvers = [
+        make_solver(SimulationSettings(particle_count=count), SPHSolver)
+        for count in (5000, 20000)
+    ]
+    assert solvers[0].viscosity == pytest.approx(solvers[1].viscosity)
+
+
+def test_fluid_does_not_swell_when_released():
+    settings = SimulationSettings(particle_count=1500, distribution="Random")
+    solver = make_solver(settings)
+    for _ in range(40):
+        list(solver.advance())
+    offset = solver.positions - settings.emitter_center
+    assert np.percentile(np.hypot(offset[:, 0], offset[:, 2]), 98) < 0.88

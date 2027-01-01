@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterator, List
+from functools import lru_cache
+from typing import Iterator, List, Type
 
 import numpy as np
 
@@ -10,17 +11,40 @@ from .cache import CacheWriter, cache_size
 from .core.colliders import COLLIDERS, Collider
 from .core.emitters import DISTRIBUTIONS, EMITTERS, Emitter
 from .core.solver import FluidSolver, SPHSolver
-from .settings import SimulationSettings
+from .settings import (
+    MAX_PARTICLES,
+    MAX_PARTICLES_WITHOUT_TURBO,
+    SimulationSettings,
+)
 
 # Scene units are not metres and one second is not one second of screen time,
 # so these turn the friendly 0-10 slider values into useful solver values.
-SOUND_SPEED_SQUARED_PER_STIFFNESS = 400.0
+SOUND_SPEED_SQUARED_PER_STIFFNESS = 800.0
 VISCOSITY_PER_UNIT = 30.0
 # Numerical viscosity that stops impacts from launching stray particles.
-ARTIFICIAL_VISCOSITY = 0.03
+ARTIFICIAL_VISCOSITY = 0.02
 # Impacts are just as violent when the fluid is soft, so damping never drops
 # below what a fluid with this sound speed would get.
-MIN_DAMPING_SPEED = 30.0
+MIN_DAMPING_SPEED = 45.0
+# Damping is the same for every count from here up. If it kept shrinking with
+# the particles, a detailed result would splash far more than its draft.
+DAMPING_REFERENCE_COUNT = 5000
+
+
+@lru_cache(maxsize=1)
+def best_solver() -> Type[FluidSolver]:
+    """The compiled solver if Numba works in this Python, or else the plain one."""
+    try:
+        from .core.turbo import TurboSPHSolver
+    except Exception as error:  # A mismatched Numba can fail in many ways.
+        if not isinstance(error, ImportError):
+            print("Coffee Works: the fast solver is unavailable: {}".format(error))
+        return SPHSolver
+    return TurboSPHSolver
+
+
+def turbo_available() -> bool:
+    return best_solver() is not SPHSolver
 
 
 def make_emitter(settings: SimulationSettings) -> Emitter:
@@ -41,19 +65,21 @@ def make_collider(settings: SimulationSettings) -> Collider:
     )
 
 
-def make_solver(settings: SimulationSettings) -> FluidSolver:
+def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
+    solver_type = solver_type or best_solver()
     emitter = make_emitter(settings)
     spacing = emitter.spacing(settings.particle_count)
     radius = settings.neighbour_range * spacing
+    damping_radius = settings.neighbour_range * emitter.spacing(DAMPING_REFERENCE_COUNT)
     sound_speed = (settings.stiffness * SOUND_SPEED_SQUARED_PER_STIFFNESS) ** 0.5
     viscosity = (
         settings.viscosity * VISCOSITY_PER_UNIT
         + ARTIFICIAL_VISCOSITY
-        * radius
+        * max(radius, damping_radius)
         * max(sound_speed, MIN_DAMPING_SPEED)
         * settings.density
     )
-    return SPHSolver.from_physics(
+    solver = solver_type.from_physics(
         positions=emitter.emit(settings.particle_count),
         frame_duration=settings.time_step,
         spacing=spacing,
@@ -68,12 +94,13 @@ def make_solver(settings: SimulationSettings) -> FluidSolver:
         bounciness=settings.bounciness,
         initial_velocity=settings.initial_velocity,
     )
+    solver.calibrate_mass()
+    return solver
 
 
-def display_radius(settings: SimulationSettings) -> float:
-    """Radius at which particles are drawn; a size of 1 makes them just touch."""
-    spacing = make_emitter(settings).spacing(settings.particle_count)
-    return 0.5 * settings.particle_size * spacing
+def particle_spacing(settings: SimulationSettings) -> float:
+    """Distance between neighbouring particles in the undisturbed fluid."""
+    return make_emitter(settings).spacing(settings.particle_count)
 
 
 @dataclass
@@ -81,6 +108,7 @@ class Summary:
     """What a simulation will produce, worked out before it is run."""
 
     fill: float  # fraction of the container; 0 when it has no walls
+    level: float  # height of the settled fluid above the container's floor
     cache_bytes: int
     problems: List[str]  # reasons not to run at all
 
@@ -100,8 +128,17 @@ def summarise(settings: SimulationSettings) -> Summary:
             "There is more fluid than the container can hold. "
             "Make the emitter smaller."
         )
+    limit = MAX_PARTICLES if turbo_available() else MAX_PARTICLES_WITHOUT_TURBO
+    if settings.particle_count > limit:
+        problems.append(
+            "More than {:,} particles need the fast engine. "
+            "Install it below, or lower the count.".format(limit)
+        )
     return Summary(
-        fill, cache_size(settings.frame_count, settings.particle_count), problems
+        fill,
+        collider.level(emitter.volume),
+        cache_size(settings.frame_count, settings.particle_count),
+        problems,
     )
 
 

@@ -41,8 +41,34 @@ class FakeCmds(types.ModuleType):
             raise RuntimeError("Unknown object type: " + kind)
         return self._new(name, kind, parent)
 
-    def shadingNode(self, kind, asShader, name, skipSelect):
-        return self._new(name, kind)
+    def shadingNode(self, kind, name, asShader=False, asLight=False, skipSelect=False):
+        if not asLight:
+            return self._new(name, kind)
+        assert kind in ("spotLight", "directionalLight")
+        transform = self._new(name, "transform")
+        self._new(name + "Shape", kind, transform)
+        self.selected = [transform]
+        return transform
+
+    def nodeType(self, name):
+        return self.nodes[name]
+
+    def listRelatives(self, name, shapes, fullPath):
+        return [n for n, p in self.parents.items() if p == name]
+
+    def duplicate(self, source, name):
+        self._need(source)
+        return [self._new(name, "transform")]
+
+    def getPanel(self, type):
+        return ["modelPanel4"]
+
+    def modelEditor(self, panel, edit, displayLights, shadows):
+        self.viewport = displayLights
+
+    def getAttr(self, plug):
+        self._need(plug)
+        return self.attrs[plug]
 
     def group(self, empty, name, parent):
         return self._new(name, "transform", parent)
@@ -153,6 +179,8 @@ class _Attribute:
     def setMin(self, *_):
         pass
 
+    setMax = setMin
+
 
 class MTime(float):
     @staticmethod
@@ -167,10 +195,11 @@ class MFnMesh:
     def create(self, points, counts, connects, parent):
         assert sum(counts) == len(connects) and max(connects) == len(points) - 1
         parent.points = np.array(points)
-        parent.triangles = np.array(connects).reshape(-1, 3)
+        parent.triangles = np.array(connects).reshape(-1, counts[0])
 
     def setVertexNormals(self, normals, vertex_ids):
         assert len(normals) == len(vertex_ids)
+        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0)
 
 
 class MPxNode:

@@ -22,10 +22,27 @@ class Collider(ABC):
         self.top_radius = float(top_radius)
         self.height = float(height)
 
-    @property
     @abstractmethod
+    def volume_below(self, height: float) -> float:
+        """Volume up to ``height`` above the floor; infinite without walls."""
+
+    @property
     def volume(self) -> float:
-        """Volume up to the rim; infinite if the container has no walls."""
+        """Volume up to the rim."""
+        return self.volume_below(self.height)
+
+    def level(self, volume: float) -> float:
+        """Height above the floor that ``volume`` of settled fluid reaches."""
+        if volume >= self.volume:
+            return self.height
+        low, high = 0.0, self.height
+        for _ in range(30):
+            middle = 0.5 * (low + high)
+            if self.volume_below(middle) < volume:
+                low = middle
+            else:
+                high = middle
+        return low
 
     @abstractmethod
     def contains(self, points: np.ndarray) -> np.ndarray:
@@ -57,9 +74,11 @@ class Collider(ABC):
 class OpenFloor(Collider):
     """An endless floor without walls."""
 
-    @property
-    def volume(self):
-        return float("inf")
+    def volume_below(self, height):
+        return float("inf") if height > 0.0 else 0.0
+
+    def level(self, volume):
+        return 0.0
 
     def contains(self, points):
         return points[:, 1] >= self.center[1]
@@ -74,9 +93,8 @@ class OpenFloor(Collider):
 class BoxCollider(Collider):
     """A square tank with straight walls. ``radius`` is half its width."""
 
-    @property
-    def volume(self):
-        return 4.0 * self.radius**2 * self.height
+    def volume_below(self, height):
+        return 4.0 * self.radius**2 * height
 
     def contains(self, points):
         local = points - self.center
@@ -102,10 +120,9 @@ class BoxCollider(Collider):
 class CupCollider(Collider):
     """A round container that may widen or narrow towards the rim."""
 
-    @property
-    def volume(self):
-        low, high = self.radius, self.top_radius
-        return np.pi * self.height / 3.0 * (low * low + low * high + high * high)
+    def volume_below(self, height):
+        low, high = self.radius, self._radius_at(height)
+        return np.pi * height / 3.0 * (low * low + low * high + high * high)
 
     def _radius_at(self, local_y):
         blend = np.clip(local_y / self.height, 0.0, 1.0)

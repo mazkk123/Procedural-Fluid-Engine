@@ -35,7 +35,7 @@ def test_full_run(scene):
     assert fractions == sorted(fractions) and fractions[-1] == pytest.approx(1.0)
     assert scene.frames == [(11, 2), (12, 3), (13, 4), (14, 5), (15, 6)]
     heights = [
-        CacheReader(scene.fluid.cache_path).sample(f, 6)[:, 1].mean() for f in range(6)
+        CacheReader(scene.fluid.path).sample(f, 6)[:, 1].mean() for f in range(6)
     ]
     assert heights == sorted(heights, reverse=True)
 

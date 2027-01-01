@@ -5,14 +5,14 @@ import os
 import time
 from typing import Iterator, Optional
 
-from .scene.base import FluidDisplay, SceneAdapter
+from .scene.base import FluidCache, SceneAdapter
 from .settings import SimulationSettings
 from .simulation import (
     Progress,
     SimulationJob,
-    display_radius,
     make_collider,
     make_emitter,
+    particle_spacing,
     summarise,
 )
 
@@ -43,16 +43,13 @@ class FluidSession:
         )
         path = os.path.join(self.scene.cache_directory(), name).replace("\\", "/")
         job = SimulationJob(settings, path)
-        self.scene.create_fluid(
-            FluidDisplay(
-                cache_path=path,
-                start_frame=settings.start_frame,
-                frame_count=settings.frame_count,
-                radius=display_radius(settings),
-                shape=settings.particle_shape,
-                colour=settings.colour,
-            )
+        cache = FluidCache(
+            path=path,
+            start_frame=settings.start_frame,
+            frame_count=settings.frame_count,
+            spacing=particle_spacing(settings),
         )
+        self.scene.create_fluid(cache, settings)
         self._start_frame = settings.start_frame
         self._steps = job.run()
 
