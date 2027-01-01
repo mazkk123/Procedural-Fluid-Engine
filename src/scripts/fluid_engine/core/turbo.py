@@ -9,67 +9,20 @@ from __future__ import annotations
 import numba
 import numpy as np
 
+from .cells import AutomaticLayout, CellLayout
 from .solver import FluidSolver, SPHSolver, stable_step
 from .splatting import Splatter
 
-# Built into Numba. The alternative, TBB, can clash with Maya's own copy.
-numba.config.THREADING_LAYER = "workqueue"
-
-MAX_CELLS = 30000000
-
-
-@numba.njit(cache=True)
-def _sort_into_cells(positions, size):
-    """Return cell starts, particle order, cell coordinates and grid shape."""
-    count = len(positions)
-    low = np.array([positions[:, axis].min() for axis in range(3)])
-    high = np.array([positions[:, axis].max() for axis in range(3)])
-    # Far flung particles would need a huge grid, so use bigger cells instead.
-    while True:
-        shape = ((high - low) / size).astype(np.int64) + 1
-        if shape[0] * 1.0 * shape[1] * shape[2] <= MAX_CELLS:
-            break
-        size *= 2.0
-
-    cells = np.empty((count, 3), np.int32)
-    starts = np.zeros(shape[0] * shape[1] * shape[2] + 1, np.int64)
-    for i in range(count):
-        for axis in range(3):
-            cells[i, axis] = int((positions[i, axis] - low[axis]) / size)
-        key = (cells[i, 0] * shape[1] + cells[i, 1]) * shape[2] + cells[i, 2]
-        starts[key + 1] += 1
-    for key in range(1, len(starts)):
-        starts[key] += starts[key - 1]
-
-    slots = starts[:-1].copy()
-    order = np.empty(count, np.int64)
-    for i in range(count):
-        key = (cells[i, 0] * shape[1] + cells[i, 1]) * shape[2] + cells[i, 2]
-        order[slots[key]] = i
-        slots[key] += 1
-    return starts, order, cells, shape
-
-
-@numba.njit(inline="always")
-def _row(starts, shape, cell, column):
-    """Range of particles in one of the nine rows of cells around ``cell``."""
-    x, y = cell[0] + column // 3 - 1, cell[1] + column % 3 - 1
-    if x < 0 or y < 0 or x >= shape[0] or y >= shape[1]:
-        return 0, 0
-    base = (x * shape[1] + y) * shape[2]
-    first, last = max(cell[2] - 1, 0), min(cell[2] + 2, shape[2])
-    return starts[base + first], starts[base + last]
-
 
 @numba.njit(parallel=True, cache=True)
-def _densities(positions, cells, starts, shape, radius, mass):
+def _densities(positions, cell_of, ranges, radius, mass):
     result = np.empty(len(positions))
     squared_radius = radius * radius
     scale = mass * 315.0 / (64.0 * np.pi * radius**9)
     for i in numba.prange(len(positions)):
         total = 0.0
         for column in range(9):
-            start, stop = _row(starts, shape, cells[i], column)
+            start, stop = ranges[cell_of[i], column]
             for j in range(start, stop):
                 x = positions[i, 0] - positions[j, 0]
                 y = positions[i, 1] - positions[j, 1]
@@ -83,7 +36,7 @@ def _densities(positions, cells, starts, shape, radius, mass):
 
 @numba.njit(parallel=True, cache=True)
 def _accelerations(
-    positions, velocities, densities, cells, starts, shape,
+    positions, velocities, densities, cell_of, ranges,
     radius, mass, rest_density, sound_speed, viscosity, tension, buoyancy, gravity,
 ):  # fmt: skip
     result = np.empty_like(positions)
@@ -98,7 +51,7 @@ def _accelerations(
     for i in numba.prange(len(positions)):
         ax = ay = az = 0.0
         for column in range(9):
-            start, stop = _row(starts, shape, cells[i], column)
+            start, stop = ranges[cell_of[i], column]
             for j in range(start, stop):
                 x = positions[i, 0] - positions[j, 0]
                 y = positions[i, 1] - positions[j, 1]
@@ -126,7 +79,7 @@ def _accelerations(
 
 @numba.njit(parallel=True, cache=True)
 def _smoothed(
-    positions, velocities, densities, cells, starts, shape, radius, mass, amount
+    positions, velocities, densities, cell_of, ranges, radius, mass, amount
 ):
     """Velocities blended with those of their neighbours (XSPH)."""
     result = np.empty_like(velocities)
@@ -134,7 +87,7 @@ def _smoothed(
     for i in numba.prange(len(positions)):
         vx, vy, vz = velocities[i, 0], velocities[i, 1], velocities[i, 2]
         for column in range(9):
-            start, stop = _row(starts, shape, cells[i], column)
+            start, stop = ranges[cell_of[i], column]
             for j in range(start, stop):
                 x = positions[i, 0] - positions[j, 0]
                 y = positions[i, 1] - positions[j, 1]
@@ -167,16 +120,17 @@ class TurboSPHSolver(FluidSolver):
         self.bounciness = physics.get("bounciness", 0.0)
         velocity = np.asarray(physics.get("initial_velocity", (0, 0, 0)), dtype=float)
         self.velocities = np.tile(velocity, (len(self.positions), 1))
+        self.layout: CellLayout = physics.get("layout") or AutomaticLayout()
 
     @classmethod
     def from_physics(cls, **physics):
         return cls(**physics)
 
     def measure_density(self):
-        starts, order, cells, shape = _sort_into_cells(self.positions, self.radius)
+        order, cell_of, ranges = self.layout.build(self.positions, self.radius)
         result = np.empty(len(order))
         result[order] = _densities(
-            self.positions[order], cells[order], starts, shape, self.radius, self.mass
+            self.positions[order], cell_of, ranges, self.radius, self.mass
         )
         return result
 
@@ -190,9 +144,8 @@ class TurboSPHSolver(FluidSolver):
 
     def _substep(self, step):
         # Work on copies in cell order, so neighbours are close in memory.
-        starts, order, cells, shape = _sort_into_cells(self.positions, self.radius)
+        order, *grid = self.layout.build(self.positions, self.radius)
         positions, velocities = self.positions[order], self.velocities[order]
-        grid = (cells[order], starts, shape)
         densities = _densities(positions, *grid, self.radius, self.mass)
         velocities += step * _accelerations(
             positions, velocities, densities, *grid,

@@ -197,17 +197,6 @@ def test_turbo_solver_matches_the_plain_one():
     np.testing.assert_allclose(turbo.velocities, plain.state.velocities, atol=1e-8)
 
 
-def test_turbo_grid_copes_with_far_flung_particles():
-    pytest.importorskip("numba")
-    from fluid_engine.core import turbo
-
-    positions = np.random.default_rng(0).uniform(-1, 1, (50, 3))
-    positions[0] = 1e5
-    starts, order, _, shape = turbo._sort_into_cells(positions, 0.1)
-    assert np.prod(shape.astype(float)) <= turbo.MAX_CELLS
-    assert sorted(order) == list(range(50)) and starts[-1] == 50
-
-
 def test_extra_detail_does_not_make_the_fluid_splashier():
     solvers = [
         make_solver(SimulationSettings(particle_count=count), SPHSolver)

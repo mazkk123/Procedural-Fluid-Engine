@@ -62,6 +62,9 @@ Good to know:
   lowers it to keep playback usable, so set it back to 100 before rendering.
 - The surface is always built from all of the particles. Its number of vertices
   changes from frame to frame, so renderers cannot add motion blur to it.
+- *Surface* still uses a dense grid. When a spill spreads very wide (beyond about 20
+  units at 100,000 particles) the mesh gets coarser and small droplets can vanish.
+  *Particles* has no such limit.
 - *Clarity* (under Fluid) makes the surface see-through. For realistic refraction,
   assign your renderer's own glass or liquid material instead.
 - The lights are standard Maya spot and directional lights, without distance decay.
@@ -86,6 +89,10 @@ engine and default settings. Drawing in Maya comes on top of this.
 
 Building the surface took another 0.1 s at 100,000 particles and 0.5 s at 500,000.
 
+The compiled solver looks neighbours up in a dense grid while the fluid is compact
+and in a hash table once it has spread out, so large open spills (*Floor only*) cost
+no more per step than compact ones. It chooses by itself on every step.
+
 Splashes are finer and livelier at higher qualities, so check the timing with
 *Medium* rather than *Draft* if they matter.
 
@@ -106,6 +113,7 @@ emitters, containers, particle shapes and light setups then appear in the panel 
 | `Representation` | `representations.py` | particles, surface |
 | `Surfacer`, `Splatter` | `core/surfacing.py`, `core/splatting.py` | surface nets; NumPy and compiled |
 | `LightRig` | `lighting.py` | studio, sunlight, spotlight |
+| `CellLayout` | `core/cells.py` | dense grid, hash grid, automatic |
 | `ParticleShape` | `shapes.py` | octahedron, icosahedron, icosphere |
 | `SceneAdapter` | `scene/base.py` | Maya |
 | `Field`, `Section` | `ui/fields.py`, `ui/sections.py` | the panel's controls and steps |
