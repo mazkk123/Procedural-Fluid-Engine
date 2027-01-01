@@ -62,9 +62,6 @@ Good to know:
   lowers it to keep playback usable, so set it back to 100 before rendering.
 - The surface is always built from all of the particles. Its number of vertices
   changes from frame to frame, so renderers cannot add motion blur to it.
-- *Surface* still uses a dense grid. When a spill spreads very wide (beyond about 20
-  units at 100,000 particles) the mesh gets coarser and small droplets can vanish.
-  *Particles* has no such limit.
 - *Clarity* (under Fluid) makes the surface see-through. For realistic refraction,
   assign your renderer's own glass or liquid material instead.
 - The lights are standard Maya spot and directional lights, without distance decay.
@@ -87,11 +84,13 @@ engine and default settings. Drawing in Maya comes on top of this.
 | Extreme | 500,000 | 7 s | 720 MB |
 | The most | 1,000,000 | 18 s | 1.4 GB |
 
-Building the surface took another 0.1 s at 100,000 particles and 0.5 s at 500,000.
+Building the surface took another 0.2 s at 100,000 particles and 0.8 s at 500,000.
 
 The compiled solver looks neighbours up in a dense grid while the fluid is compact
 and in a hash table once it has spread out, so large open spills (*Floor only*) cost
 no more per step than compact ones. It chooses by itself on every step.
+The surface is likewise built only where there is fluid, so its detail does not drop
+as a spill widens. Spray is slower to wrap than a pool, and makes a heavier mesh.
 
 Splashes are finer and livelier at higher qualities, so check the timing with
 *Medium* rather than *Draft* if they matter.

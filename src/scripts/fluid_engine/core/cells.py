@@ -54,7 +54,11 @@ class HashGrid(CellLayout):
     """
 
     def _build(self, positions, size):
-        return _build_hashed(positions, size)
+        order, cell_of, *table = _sort_hashed(positions, size)
+        # Call parallel functions from Python only. Older versions of Numba do
+        # not start their threads, and crash, if a compiled function that was
+        # loaded from the cache is the first to call one.
+        return order, cell_of, _hashed_ranges(*table)
 
 
 class AutomaticLayout(CellLayout):
@@ -158,7 +162,7 @@ def _slot(code, table_codes):
 
 
 @numba.njit(cache=True)
-def _build_hashed(positions, size):
+def _sort_hashed(positions, size):
     count, low = len(positions), _lowest(positions)
     table_size = 16
     while table_size < 2 * count:
@@ -203,9 +207,7 @@ def _build_hashed(positions, size):
         cell_of[slots[cell]] = cell
         slots[cell] += 1
 
-    return order, cell_of, _hashed_ranges(
-        codes[ranking], rank, starts, table_codes, table_cells
-    )
+    return order, cell_of, codes[ranking], rank, starts, table_codes, table_cells
 
 
 @numba.njit(parallel=True, cache=True)

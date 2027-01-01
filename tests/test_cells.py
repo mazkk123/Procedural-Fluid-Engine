@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -84,3 +88,21 @@ def test_layouts_give_the_same_spill_as_the_plain_solver(layout):
     for _ in range(25):
         list(plain.advance()), list(turbo.advance())
     np.testing.assert_allclose(turbo.positions, plain.positions, atol=1e-7)
+
+
+@pytest.mark.parametrize("first", ["DenseGrid", "HashGrid", "TurboSplatter"])
+def test_a_second_session_can_use_the_compiled_code(tmp_path, first):
+    """Code from the cache must not rely on what the first session set up."""
+    script = """
+import numpy as np
+from fluid_engine.core import cells, turbo
+points = np.random.default_rng(0).uniform(0, 4, (50, 3))
+if "{0}" == "TurboSplatter":
+    turbo.TurboSplatter().splat(np.array([0, 50]), points, np.ones(50), 2.0, 9)
+else:
+    cells.{0}().build(points, 0.5)
+""".format(first)
+    paths = os.pathsep.join(sys.path)
+    environment = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path), PYTHONPATH=paths)
+    for _ in range(2):
+        subprocess.run([sys.executable, "-c", script], env=environment, check=True)

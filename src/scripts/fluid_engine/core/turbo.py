@@ -162,23 +162,37 @@ class TurboSPHSolver(FluidSolver):
         self.positions[order], self.velocities[order] = positions, velocities
 
 
-@numba.njit(cache=True)
-def _splat(centres, weights, reach, field):
-    for i in range(len(centres)):
-        px, py, pz = centres[i, 0], centres[i, 1], centres[i, 2]
-        for x in range(int(np.ceil(px - reach)), int(px + reach) + 1):
-            for y in range(int(np.ceil(py - reach)), int(py + reach) + 1):
-                flat = 1.0 - ((x - px) ** 2 + (y - py) ** 2) / reach**2
-                if flat <= 0.0:
-                    continue
-                for z in range(int(np.ceil(pz - reach)), int(pz + reach) + 1):
-                    falloff = flat - (z - pz) ** 2 / reach**2
-                    if falloff > 0.0:
-                        field[x, y, z] += weights[i] * falloff * falloff * falloff
+@numba.njit(parallel=True, cache=True)
+def _splat(starts, centres, weights, reach, field):
+    last = field.shape[1] - 1
+    for brick in numba.prange(len(field)):
+        for i in range(starts[brick], starts[brick + 1]):
+            px, py, pz = centres[i, 0], centres[i, 1], centres[i, 2]
+            first_y, last_y = _span(py, reach, last)
+            first_z, last_z = _span(pz, reach, last)
+            first_x, last_x = _span(px, reach, last)
+            for x in range(first_x, last_x + 1):
+                for y in range(first_y, last_y + 1):
+                    flat = 1.0 - ((x - px) ** 2 + (y - py) ** 2) / reach**2
+                    if flat <= 0.0:
+                        continue
+                    for z in range(first_z, last_z + 1):
+                        falloff = flat - (z - pz) ** 2 / reach**2
+                        if falloff > 0.0:
+                            value = weights[i] * falloff * falloff * falloff
+                            field[brick, x, y, z] += value
+
+
+@numba.njit(inline="always")
+def _span(centre, reach, last):
+    """First and last grid point within reach, along one axis."""
+    return max(int(np.ceil(centre - reach)), 0), min(
+        int(np.floor(centre + reach)), last
+    )
 
 
 class TurboSplatter(Splatter):
-    def splat(self, centres, weights, reach, shape):
-        field = np.zeros(tuple(shape))
-        _splat(centres, weights, float(reach), field)
+    def splat(self, starts, centres, weights, reach, side):
+        field = np.zeros((len(starts) - 1, side, side, side))
+        _splat(starts, centres, weights, float(reach), field)
         return field

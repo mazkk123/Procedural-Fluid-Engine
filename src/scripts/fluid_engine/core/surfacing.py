@@ -34,6 +34,74 @@ class Surfacer(ABC):
         """The surface; it has no points if there is nothing to wrap."""
 
 
+class _Bricks:
+    """The parts of an endless grid that are within reach of a particle.
+
+    The grid is cut into cubes of ``size`` cells. Only those near a particle exist,
+    so the work depends on the amount of fluid and not on how far it spreads.
+    Cubes include the first grid points of the next ones, so that each can be
+    worked on by itself.
+    """
+
+    BATCH = 500000  # Cells that are worked on, and in memory, at a time.
+    CROWDED = 50  # Particles per brick.
+
+    def __init__(self, centres: np.ndarray, reach: float, size: int):
+        """``centres`` are in grid cells, and further than ``reach`` from 0."""
+        self.centres, self.reach, self.size = centres, reach, size
+        first = (np.ceil(centres - reach).astype(np.int64) - 1) // self.size
+        last = np.floor(centres + reach).astype(np.int64) // self.size
+        codes, owners = [], []
+        for step in np.ndindex(*((last - first).max(axis=0) + 1)):
+            brick = first + step
+            reached = np.flatnonzero((brick <= last).all(axis=1))
+            codes.append(pack(brick[reached]))
+            owners.append(reached)
+        codes = np.concatenate(codes)
+        order = np.argsort(codes, kind="stable")
+        codes = codes[order]
+        # Particles by brick. One can be in several, as blobs overlap the edges.
+        self.particles = np.concatenate(owners)[order]
+        begins = np.flatnonzero(np.append(True, codes[1:] != codes[:-1]))
+        self.corners = unpack(codes[begins]) * self.size
+        self.starts = np.append(begins, len(codes))
+
+    @classmethod
+    def fitting(cls, centres, reach) -> "_Bricks":
+        """Large bricks overlap less, but are mostly empty around droplets."""
+        bricks = cls(centres, reach, 16)
+        if len(bricks.particles) < cls.CROWDED * len(bricks.corners):
+            bricks = cls(centres, reach, 8)
+        return bricks
+
+    def batches(self):
+        """Yield corners, starts, particles and their centres in the brick."""
+        count = max(self.BATCH // self.size**3, 1)
+        for begin in range(0, len(self.corners), count):
+            corners = self.corners[begin : begin + count]
+            starts = self.starts[begin : begin + len(corners) + 1]
+            particles = self.particles[starts[0] : starts[-1]]
+            home = np.repeat(corners, np.diff(starts), axis=0)
+            yield corners, starts - starts[0], particles, (
+                self.centres[particles] - home
+            )
+
+
+# Three grid coordinates fit in one integer, with 21 bits for each.
+_BITS = 21
+
+
+def pack(cells: np.ndarray) -> np.ndarray:
+    return (cells[:, 0] << 2 * _BITS) | (cells[:, 1] << _BITS) | cells[:, 2]
+
+
+def unpack(codes: np.ndarray) -> np.ndarray:
+    mask = (1 << _BITS) - 1
+    return np.column_stack(
+        [codes >> 2 * _BITS, (codes >> _BITS) & mask, codes & mask]
+    )
+
+
 class SurfaceNets(Surfacer):
     """Finds where a field of soft blobs crosses a threshold.
 
@@ -43,7 +111,7 @@ class SurfaceNets(Surfacer):
 
     REACH = 2.0  # Radius of a blob, in particle spacings.
     THRESHOLD = 0.65  # Gives a lone droplet a radius of 0.7 spacings.
-    MAX_CELLS = 30000000
+    MAX_WIDTH = 2000000  # In cells. Strays further out are left out.
 
     def __init__(self, detail: float = 1.5, smoothing: int = 2, splatter=None):
         self.detail = detail  # Grid cells per particle spacing.
@@ -51,49 +119,88 @@ class SurfaceNets(Surfacer):
         self.splatter = splatter or best_splatter()
 
     def build(self, centres, spacing):
+        centres = np.asarray(centres, dtype=float)
+        cell = spacing / self.detail
+        if len(centres):
+            away = np.abs(centres - np.median(centres, axis=0)).max(axis=1)
+            centres = centres[away < 0.5 * self.MAX_WIDTH * cell]
         if not len(centres):
             return Surface(np.empty((0, 3)), np.empty((0, 4), int), np.empty((0, 3)))
-        centres = np.asarray(centres, dtype=float)
-        low, extent = centres.min(axis=0), np.ptp(centres, axis=0)
-        cell = spacing / self.detail
-        while True:
-            border = self.REACH * spacing / cell + 2.0
-            shape = np.ceil(extent / cell + 2.0 * border).astype(np.int64) + 1
-            if shape.astype(float).prod() <= self.MAX_CELLS:
-                break
-            cell *= 1.2  # Fluid that is spread out wide gets a coarser surface.
-        origin = low - border * cell
-        local, reach = (centres - origin) / cell, self.REACH * spacing / cell
-        crowding = self.splatter.splat(local, np.ones(len(local)), reach, shape)
-        # Crowded particles count for less. Otherwise the surface of a large
-        # body would bulge out through the walls of its container.
-        nearest = np.rint(local).astype(np.int64)
-        weights = 1.0 / np.maximum(crowding[tuple(nearest.T)], 1.0)
-        field = self.splatter.splat(local, weights, reach, shape)
-        points, quads = self._extract(field - self.THRESHOLD)
+        reach = self.REACH * self.detail
+        border = reach + 2.0
+        origin = centres.min(axis=0) - border * cell
+        bricks = _Bricks.fitting((centres - origin) / cell, reach)
+        points, quads = self._extract(bricks, self._weights(bricks))
         for _ in range(self.smoothing):
             points = self._relax(points, quads)
         points = points * cell + origin
         return Surface(points, quads, self._normals(points, quads))
 
+    def _weights(self, bricks):
+        """Crowded particles count for less. Otherwise the surface of a large
+        body would bulge out through the walls of its container."""
+        crowding = np.ones(len(bricks.centres))
+        for _, starts, particles, local in bricks.batches():
+            ones = np.ones(len(local))
+            field = self.splatter.splat(
+                starts, local, ones, bricks.reach, bricks.size + 1
+            )
+            nearest = np.rint(local).astype(np.int64)
+            # The nearest grid point belongs to just one of the bricks.
+            own = ((nearest >= 0) & (nearest < bricks.size)).all(axis=1)
+            brick = np.repeat(np.arange(len(field)), np.diff(starts))
+            index = (brick[own],) + tuple(nearest[own].T)
+            crowding[particles[own]] = field[index]
+        return 1.0 / np.maximum(crowding, 1.0)
+
+    def _extract(self, bricks, weights):
+        points, codes, quads, missing = [], [], [], []
+        vertices = faces = 0
+        for corners, starts, particles, local in bricks.batches():
+            field = self.splatter.splat(
+                starts, local, weights[particles], bricks.reach, bricks.size + 1
+            )
+            field -= self.THRESHOLD
+            inside = field > 0.0
+            cells, positions = self._vertices(field, inside)
+            ids = np.full((len(field),) + (bricks.size,) * 3, -1, dtype=np.int64)
+            ids[tuple(cells.T)] = np.arange(len(cells)) + vertices
+            corner = corners[cells[:, 0]]
+            points.append(positions + corner)
+            codes.append(pack(cells[:, 1:] + corner))
+            vertices += len(cells)
+
+            quad, face, side, outside = self._faces(inside, ids)
+            quads.append(quad)
+            code = pack(outside[:, 1:] + corners[outside[:, 0]])
+            missing.append((face + faces, side, code))
+            faces += len(quad)
+
+        points, quads = np.concatenate(points), np.concatenate(quads)
+        # Join the bricks: look up the vertices that belong to another one.
+        codes = np.concatenate(codes)
+        order = np.argsort(codes)
+        face, side, code = (np.concatenate(parts) for parts in zip(*missing))
+        if len(code):
+            quads[face, side] = order[np.searchsorted(codes, code, sorter=order)]
+        return points, quads
+
     @staticmethod
-    def _extract(field):
-        inside = field > 0.0
+    def _vertices(field, inside):
+        """Cells with a vertex, as (brick, x, y, z), and where in the brick."""
         # Count the inside corners of every cell.
         corners = inside.astype(np.int8)
-        for axis in range(3):
+        for axis in (1, 2, 3):
             size = corners.shape[axis]
             corners = corners.take(range(size - 1), axis) + corners.take(
                 range(1, size), axis
             )
         cells = np.argwhere((corners > 0) & (corners < 8))
-        ids = np.full(corners.shape, -1, dtype=np.int64)
-        ids[tuple(cells.T)] = np.arange(len(cells))
 
         # A cell's vertex is the average of the crossings on its twelve edges.
         total, count = np.zeros((len(cells), 3)), np.zeros(len(cells))
-        for axis in range(3):
-            others = [a for a in range(3) if a != axis]
+        for axis in (1, 2, 3):
+            others = [a for a in (1, 2, 3) if a != axis]
             for corner in ((0, 0), (0, 1), (1, 0), (1, 1)):
                 start = cells.copy()
                 start[:, others] += corner
@@ -101,30 +208,45 @@ class SurfaceNets(Surfacer):
                 end[:, axis] += 1
                 a, b = field[tuple(start.T)], field[tuple(end.T)]
                 crossed = np.flatnonzero((a > 0.0) != (b > 0.0))
-                position = start[crossed].astype(float)
-                position[:, axis] += a[crossed] / (a[crossed] - b[crossed])
+                position = start[crossed, 1:].astype(float)
+                position[:, axis - 1] += a[crossed] / (a[crossed] - b[crossed])
                 total[crossed] += position
                 count[crossed] += 1
-        points = total / count[:, None]
+        return cells, total / count[:, None]
 
+    @staticmethod
+    def _faces(inside, ids):
+        """Quads, and the corners of them that are in a neighbouring brick.
+
+        These are given as face, side of the face, and (brick, x, y, z).
+        """
+        quads, faces, sides, cells = [], [], [], []
+        size, before = ids.shape[1], 0
         # Every grid edge that is crossed joins the four cells around it.
-        quads = []
-        for axis in range(3):
-            u, v = (axis + 1) % 3, (axis + 2) % 3
-            size = inside.shape[axis]
-            first = inside.take(range(size - 1), axis)
-            edges = np.argwhere(first != inside.take(range(1, size), axis))
-            around = []
-            for du, dv in ((0, 0), (1, 0), (1, 1), (0, 1)):
-                neighbour = edges.copy()
-                neighbour[:, u] -= du
-                neighbour[:, v] -= dv
-                around.append(ids[tuple(neighbour.T)])
-            quad = np.column_stack(around)
-            leaving = inside[tuple(edges.T)]  # The far side of the edge is outside.
-            quad[~leaving] = quad[~leaving][:, ::-1]
+        for axis in (1, 2, 3):
+            u, v = axis % 3 + 1, (axis + 1) % 3 + 1
+            near = inside[:, :size, :size, :size]
+            far = inside.take(range(1, size + 1), axis)
+            for other in (u, v):
+                far = far.take(range(size), other)
+            edges = np.argwhere(near != far)
+            leaving = near[tuple(edges.T)]  # The far side of the edge is outside.
+            quad = np.empty((len(edges), 4), dtype=np.int64)
+            for side, (du, dv) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+                cell = edges.copy()
+                cell[:, u] -= du
+                cell[:, v] -= dv
+                # Reversed for the other direction, so that it faces outwards.
+                place = np.where(leaving, side, 3 - side)
+                # Index -1 reads something meaningless, which is replaced later.
+                quad[np.arange(len(edges)), place] = ids[tuple(cell.T)]
+                elsewhere = np.flatnonzero((cell[:, u] < 0) | (cell[:, v] < 0))
+                faces.append(elsewhere + before)
+                sides.append(place[elsewhere])
+                cells.append(cell[elsewhere])
             quads.append(quad)
-        return points, np.concatenate(quads)
+            before += len(quad)
+        return tuple(np.concatenate(parts) for parts in (quads, faces, sides, cells))
 
     @staticmethod
     def _relax(points, quads):

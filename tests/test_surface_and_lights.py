@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from fluid_engine.core.splatting import NumpySplatter, Splatter
-from fluid_engine.core.surfacing import SurfaceNets, Surfacer
+from fluid_engine.core.surfacing import SurfaceNets, Surfacer, _Bricks
 from fluid_engine.lighting import LIGHT_RIGS, LightRig, make_lights, tint
 from fluid_engine.representations import Representation
 from fluid_engine.settings import SimulationSettings
@@ -47,17 +47,40 @@ def test_single_droplets_do_not_vanish():
     assert len(SurfaceNets().build(np.empty((0, 3)), 0.1).points) == 0
 
 
-def test_wide_spread_fluid_stays_within_memory(monkeypatch):
-    monkeypatch.setattr(SurfaceNets, "MAX_CELLS", 50000)
-    sizes = []
+@pytest.mark.parametrize("size", [8, 16])
+@pytest.mark.parametrize("batch", [1, 10**9])
+def test_bricks_do_not_show(monkeypatch, size, batch):
+    """The cuts must leave no gaps, whatever the size and number of bricks."""
+    whole = SurfaceNets(splatter=NumpySplatter()).build(block(12), 0.1)
+    monkeypatch.setattr(_Bricks, "BATCH", batch)
+    monkeypatch.setattr(_Bricks, "fitting", lambda *args: _Bricks(*args, size))
+    cut = SurfaceNets(splatter=NumpySplatter()).build(block(12), 0.1)
+    assert cut.points.shape == whole.points.shape
+    assert cut.quads.shape == whole.quads.shape
+    assert volume(cut) == pytest.approx(volume(whole), rel=1e-9)
+    forwards = {(q[i], q[(i + 1) % 4]) for q in cut.quads.tolist() for i in range(4)}
+    assert forwards == {(b, a) for a, b in forwards}
+    everywhere = np.abs(whole.points[:, None] - cut.points[None]).max(axis=2)
+    assert everywhere.min(axis=1).max() < 1e-9
 
-    class Spy(NumpySplatter):
-        def splat(self, centres, weights, reach, shape):
-            sizes.append(np.prod(shape))
-            return super().splat(centres, weights, reach, shape)
 
-    SurfaceNets(splatter=Spy()).build(block(10) * 3, 0.1)
-    assert max(sizes) <= 50000
+def test_detail_does_not_depend_on_the_spread():
+    """Droplets a thousand units apart look just as they would side by side."""
+    # A whole number of cells apart, so that both are cut up in the same way.
+    apart = np.array([15000 * 0.1 / 1.5, 0, 6000 * 0.1 / 1.5])
+    lump = block(4)
+    alone = SurfaceNets().build(lump, 0.1)
+    both = SurfaceNets().build(np.concatenate([lump, lump + apart]), 0.1)
+    assert len(both.points) == 2 * len(alone.points)
+    assert len(both.quads) == 2 * len(alone.quads)
+    first = both.points[both.points[:, 0] < 10]
+    assert first.max() < 1 and volume(both) == pytest.approx(2 * volume(alone))
+
+
+def test_one_runaway_particle_does_no_harm():
+    centres = np.concatenate([block(4), [[1e7, 0.0, 0.0]]])
+    surface = SurfaceNets().build(centres, 0.1)
+    assert volume(surface) == pytest.approx(volume(SurfaceNets().build(block(4), 0.1)))
 
 
 def test_compiled_splatter_matches():
@@ -65,12 +88,13 @@ def test_compiled_splatter_matches():
     from fluid_engine.core.turbo import TurboSplatter
 
     random = np.random.default_rng(0)
-    centres, weights = random.uniform(5, 15, (200, 3)), random.uniform(0, 1, 200)
+    # Many of these stick out of the bricks. The middle brick is empty.
+    centres, weights = random.uniform(-4, 20, (200, 3)), random.uniform(0, 1, 200)
     fields = [
-        splatter.splat(centres, weights, 3.3, (21, 20, 22))
+        splatter.splat(np.array([0, 80, 80, 200]), centres, weights, 3.3, 17)
         for splatter in (NumpySplatter(), TurboSplatter())
     ]
-    assert fields[0].max() > 0.5
+    assert fields[0].max() > 0.5 and not fields[0][1].any()
     np.testing.assert_allclose(fields[0], fields[1], atol=1e-12)
 
 
