@@ -3,23 +3,21 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from ..settings import Vector
+from ..lighting import Light
+from ..settings import SimulationSettings, Vector
 from .assets import Asset
 
 
 @dataclass
-class FluidDisplay:
-    """How a cached fluid appears in the scene."""
+class FluidCache:
+    """A cached fluid, and what is needed to play it back."""
 
-    cache_path: str
+    path: str
     start_frame: int
     frame_count: int
-    radius: float
-    shape: str
-    colour: Vector
-    viewport_percent: int = 100
+    spacing: float  # distance between particles
 
 
 class SceneAdapter(ABC):
@@ -30,7 +28,7 @@ class SceneAdapter(ABC):
         """Folder in which to store particle caches."""
 
     @abstractmethod
-    def create_fluid(self, display: FluidDisplay) -> None:
+    def create_fluid(self, cache: FluidCache, settings: SimulationSettings) -> None:
         """Add a fluid with one playable frame, replacing any existing fluid."""
 
     @abstractmethod
@@ -38,13 +36,27 @@ class SceneAdapter(ABC):
         """Make ``frames_done`` frames playable and move the timeline to ``frame``."""
 
     @abstractmethod
-    def update_look(
-        self, colour: Vector, shape: str, percent: int, radius: Optional[float]
-    ) -> None:
-        """Restyle the existing fluid, if there is one, without simulating.
+    def update_look(self, settings: SimulationSettings) -> None:
+        """Restyle the existing fluid, if there is one, without simulating."""
 
-        A ``radius`` of None leaves the size alone.
+    @abstractmethod
+    def copy_mesh(self) -> str:
+        """Copy the fluid, as it is on this frame, to an ordinary mesh.
+
+        Returns the name of the copy. Raises RuntimeError without a fluid.
         """
+
+    @abstractmethod
+    def create_lights(self, lights: List[Light]) -> None:
+        """Add lights, replacing any that were created before."""
+
+    @abstractmethod
+    def has_lights(self) -> bool:
+        """Whether the lights from ``create_lights`` are still there."""
+
+    @abstractmethod
+    def delete_lights(self) -> bool:
+        """Remove the lights. Returns False if there were none."""
 
     @abstractmethod
     def delete_fluid(self) -> bool:

@@ -5,14 +5,14 @@ import os
 import time
 from typing import Iterator, Optional
 
-from .scene.base import FluidDisplay, SceneAdapter
+from .scene.base import FluidCache, SceneAdapter
 from .settings import SimulationSettings
 from .simulation import (
     Progress,
     SimulationJob,
-    display_radius,
     make_collider,
     make_emitter,
+    particle_spacing,
     summarise,
 )
 
@@ -24,7 +24,6 @@ class FluidSession:
         self.scene = scene
         self._steps: Optional[Iterator[Progress]] = None
         self._start_frame = 1
-        self._simulated: Optional[SimulationSettings] = None
 
     @property
     def running(self) -> bool:
@@ -44,19 +43,14 @@ class FluidSession:
         )
         path = os.path.join(self.scene.cache_directory(), name).replace("\\", "/")
         job = SimulationJob(settings, path)
-        self.scene.create_fluid(
-            FluidDisplay(
-                cache_path=path,
-                start_frame=settings.start_frame,
-                frame_count=settings.frame_count,
-                radius=display_radius(settings),
-                shape=settings.particle_shape,
-                colour=settings.colour,
-                viewport_percent=settings.viewport_percent,
-            )
+        cache = FluidCache(
+            path=path,
+            start_frame=settings.start_frame,
+            frame_count=settings.frame_count,
+            spacing=particle_spacing(settings),
         )
+        self.scene.create_fluid(cache, settings)
         self._start_frame = settings.start_frame
-        self._simulated = job.settings
         self._steps = job.run()
 
     def tick(self) -> Optional[Progress]:
@@ -79,17 +73,6 @@ class FluidSession:
     def cancel(self) -> None:
         """Stop simulating. Frames that are already finished stay playable."""
         self._steps = None
-
-    def update_look(self, settings: SimulationSettings) -> None:
-        """Apply the settings that change how an existing fluid is drawn."""
-        radius = None
-        if self._simulated:
-            # The spacing is that of the fluid in the scene, not of the settings.
-            self._simulated.particle_size = settings.particle_size
-            radius = display_radius(self._simulated)
-        self.scene.update_look(
-            settings.colour, settings.particle_shape, settings.viewport_percent, radius
-        )
 
     def show_guides(self, settings: SimulationSettings) -> None:
         self.scene.show_guides(

@@ -9,7 +9,10 @@ Vector = Tuple[float, float, float]
 
 @dataclass
 class SimulationSettings:
-    """Everything the user can control. The defaults pour water into the cup."""
+    """Everything the user can control. The defaults pour water into the cup.
+
+    Lengths are in scene units and angles in degrees.
+    """
 
     # Container. The centre is the middle of the container's floor.
     container_type: str = "Cup"
@@ -26,6 +29,7 @@ class SimulationSettings:
     buoyancy: float = 0.0
     bounciness: float = 0.1
     colour: Vector = (0.0, 0.0, 1.0)
+    clarity: float = 0.5
 
     # Emitter. The centre is the middle of the block of fluid.
     emitter_shape: str = "Cylinder"
@@ -37,10 +41,7 @@ class SimulationSettings:
 
     # Particles
     particle_count: int = 5000
-    particle_size: float = 1.0
     neighbour_range: float = 2.0
-    particle_shape: str = "Smooth"
-    viewport_percent: int = 100
 
     # Simulation
     start_frame: int = 1
@@ -48,19 +49,34 @@ class SimulationSettings:
     time_step: float = 0.01
     gravity: Vector = (0.0, -9.8, 0.0)
 
+    # Look
+    display_as: str = "Particles"
+    particle_size: float = 1.0
+    particle_shape: str = "Smooth"
+    viewport_percent: int = 100
+    surface_detail: float = 1.5
+    surface_smoothing: int = 2
+
+    # Lights
+    light_rig: str = "Studio"
+    light_brightness: float = 1.0
+    light_warmth: float = 0.15
+    light_angle: float = 0.0
+
     def copy(self) -> "SimulationSettings":
         return replace(self)
 
 
 @dataclass(frozen=True)
 class FluidPreset:
-    """Physical values and colour of a named liquid."""
+    """Physical values, colour and transparency of a named liquid."""
 
     density: float
     viscosity: float
     stiffness: float
     surface_tension: float
     colour: Vector
+    clarity: float
     buoyancy: float = 0.0
     bounciness: float = 0.1
 
@@ -69,9 +85,9 @@ class FluidPreset:
 
 
 FLUID_PRESETS: Dict[str, FluidPreset] = {
-    "Water": FluidPreset(998.2, 3.5, 3.0, 0.0728, (0.0, 0.0, 1.0)),
-    "Milk": FluidPreset(1036.2, 2.0, 5.0, 0.0728, (1.0, 1.0, 1.0)),
-    "Coffee": FluidPreset(1250.0, 10.0, 2.0, 0.01, (0.58, 0.29, 0.0)),
+    "Water": FluidPreset(998.2, 3.5, 3.0, 0.0728, (0.0, 0.0, 1.0), 0.5),
+    "Milk": FluidPreset(1036.2, 2.0, 5.0, 0.0728, (1.0, 1.0, 1.0), 0.0),
+    "Coffee": FluidPreset(1250.0, 10.0, 2.0, 0.01, (0.58, 0.29, 0.0), 0.1),
 }
 
 COFFEE_ROASTS: Dict[str, Vector] = {

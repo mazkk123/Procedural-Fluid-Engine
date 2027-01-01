@@ -28,7 +28,7 @@ class RandomDistribution(Distribution):
     Fully random positions would overlap and blow the fluid apart at frame one.
     """
 
-    def __init__(self, amount: float = 0.3, seed: int = 1):
+    def __init__(self, amount: float = 0.15, seed: int = 1):
         self.amount = amount
         self.seed = seed
 

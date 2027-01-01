@@ -6,6 +6,8 @@ from typing import Callable, Dict, List
 
 from ..core.colliders import COLLIDERS
 from ..core.emitters import DISTRIBUTIONS, EMITTERS
+from ..lighting import LIGHT_RIGS
+from ..representations import REPRESENTATIONS
 from ..scene.assets import Asset, assets_of_kind
 from ..settings import (
     COFFEE_ROASTS,
@@ -32,7 +34,11 @@ from .glyphs import (
     DotsGlyph,
     DropGlyph,
     FloorGlyph,
+    SpotGlyph,
+    StudioGlyph,
+    SunGlyph,
     TankGlyph,
+    WaveGlyph,
 )
 from .qt import QtCore, QtGui, QtWidgets
 from .widgets import StepHeader
@@ -146,7 +152,9 @@ class Section(ABC):
         self._update_rows()
 
     def _update_rows(self) -> None:
-        self.more.setVisible(bool(self._advanced))
+        self.more.setVisible(
+            any(widget not in self._irrelevant for widget in self._advanced)
+        )
         self.more.setText(
             "Fewer options" if self.more.isChecked() else "More options..."
         )
@@ -282,6 +290,17 @@ class FluidSection(Section):
             self._roast_chosen,
         )
         self.add("colour", ColourField("Colour", "Click to pick another colour."))
+        self.add(
+            "clarity",
+            NumberField(
+                "Clarity",
+                0.0,
+                1.0,
+                2,
+                "How see-through the liquid is when it is shown as a surface.",
+                ends=("Solid", "Clear"),
+            ),
+        )
         self.add(
             "viscosity",
             NumberField(
@@ -454,9 +473,13 @@ class EmitterSection(Section):
 
 
 class ParticleSection(Section):
-    """How many particles there are and how they look."""
+    """How many particles there are."""
 
     title = "Detail"
+
+    def __init__(self, number: int, limit_drawing: Callable[[int], None]):
+        self._limit_drawing = limit_drawing
+        super().__init__(number)
 
     def _build(self):
         captions = {
@@ -486,42 +509,6 @@ class ParticleSection(Section):
             ),
         )
         self.add(
-            "particle_size",
-            NumberField(
-                "Size",
-                0.1,
-                3.0,
-                2,
-                "Drawn size only. At 1 neighbouring particles just touch.",
-                ends=("Fine", "Chunky"),
-            ),
-        )
-        self.add(
-            "viewport_percent",
-            NumberField(
-                "Shown",
-                1,
-                100,
-                0,
-                "Percentage of the particles to draw. Lower it for smooth\n"
-                "playback and set it back to 100 before rendering.",
-                ends=("Fast playback", "All"),
-            ),
-        )
-        self.add(
-            "particle_shape",
-            ChoiceField(
-                "Shape",
-                PARTICLE_SHAPES,
-                "How round each particle is.",
-                captions={
-                    name: "{} faces".format(len(shape.faces))
-                    for name, shape in PARTICLE_SHAPES.items()
-                },
-            ),
-            advanced=True,
-        )
-        self.add(
             "neighbour_range",
             NumberField(
                 "Cluster radius",
@@ -537,7 +524,8 @@ class ParticleSection(Section):
     def _quality_chosen(self):
         count = QUALITY_LEVELS[self.quality.get()]
         percent = min(100, 100 * COMFORTABLE_VIEWPORT_PARTICLES // count)
-        self.set_values({"particle_count": count, "viewport_percent": percent})
+        self.set_values({"particle_count": count})
+        self._limit_drawing(percent)
 
     def refresh(self):
         count = self.fields["particle_count"].get()
@@ -576,3 +564,162 @@ class SimulationSection(Section):
 
     def describe(self):
         return "{} frames".format(self.fields["frame_count"].get())
+
+
+class LookSection(Section):
+    """How the result is drawn. Everything here works without simulating again."""
+
+    title = "Look"
+
+    def __init__(self, number: int, copy_mesh: Callable[[], None]):
+        self._copy_mesh = copy_mesh
+        super().__init__(number)
+
+    def _build(self):
+        self.kind = self.add(
+            "display_as",
+            ChoiceField(
+                "Show as",
+                REPRESENTATIONS,
+                "Separate particles, or one continuous liquid mesh.\n"
+                "You can switch at any time without simulating again.",
+                {"Particles": DotsGlyph(True), "Surface": WaveGlyph()},
+            ),
+        )
+        self.particle_fields = [
+            self.add(
+                "particle_size",
+                NumberField(
+                    "Size",
+                    0.1,
+                    3.0,
+                    2,
+                    "At 1 neighbouring particles just touch.",
+                    ends=("Fine", "Chunky"),
+                ),
+            ),
+            self.add(
+                "viewport_percent",
+                NumberField(
+                    "Shown",
+                    1,
+                    100,
+                    0,
+                    "Percentage of the particles to draw. Lower it for smooth\n"
+                    "playback and set it back to 100 before rendering.",
+                    ends=("Fast playback", "All"),
+                ),
+            ),
+            self.add(
+                "particle_shape",
+                ChoiceField(
+                    "Shape",
+                    PARTICLE_SHAPES,
+                    "How round each particle is.",
+                    captions={
+                        name: "{} faces".format(len(shape.faces))
+                        for name, shape in PARTICLE_SHAPES.items()
+                    },
+                ),
+                advanced=True,
+            ),
+        ]
+        self.surface_fields = [
+            self.add(
+                "surface_detail",
+                NumberField(
+                    "Mesh detail",
+                    0.5,
+                    4.0,
+                    2,
+                    "Polygons per particle. Higher plays back more slowly.",
+                    ends=("Coarse", "Fine"),
+                ),
+            ),
+            self.add(
+                "surface_smoothing",
+                NumberField(
+                    "Smoothing",
+                    0,
+                    20,
+                    0,
+                    "Evens out bumps. A lot of it also shrinks small droplets.",
+                    ends=("Bumpy", "Glassy"),
+                ),
+            ),
+        ]
+        self.add_button(
+            "Copy this frame to a mesh",
+            "Make an ordinary mesh of the fluid as it is now,\n"
+            "which you can model, sculpt or export.",
+            self._copy_mesh,
+        )
+
+    def refresh(self):
+        surface = self.kind.get() == "Surface"
+        for field in self.particle_fields:
+            self.set_relevant(field, not surface)
+        for field in self.surface_fields:
+            self.set_relevant(field, surface)
+
+    def describe(self):
+        return self.kind.get()
+
+
+class LightSection(Section):
+    """Ready-made lighting for the setup."""
+
+    title = "Lights"
+
+    def __init__(
+        self, number: int, create: Callable[[], None], remove: Callable[[], None]
+    ):
+        self._create, self._remove = create, remove
+        super().__init__(number)
+
+    def _build(self):
+        self.add(
+            "light_rig",
+            ChoiceField(
+                "Setup",
+                LIGHT_RIGS,
+                "Studio: key, fill and rim light.\n"
+                "Sunlight: hard, with a little blue sky.\n"
+                "Spotlight: a single light from above.",
+                {
+                    "Studio": StudioGlyph(),
+                    "Sunlight": SunGlyph(),
+                    "Spotlight": SpotGlyph(),
+                },
+            ),
+        )
+        self.add(
+            "light_brightness",
+            NumberField("Brightness", 0.0, 5.0, 2, ends=("Dim", "Bright"), power=2),
+        )
+        self.add(
+            "light_warmth",
+            NumberField("Colour", -1.0, 1.0, 2, ends=("Cool", "Warm")),
+        )
+        self.add(
+            "light_angle",
+            NumberField(
+                "Direction",
+                -180.0,
+                180.0,
+                0,
+                "Turns all of the lights around the setup.",
+                ends=("Left", "Right"),
+            ),
+        )
+        self.add_button(
+            "Create lights",
+            "Add these lights to the scene and use them in the viewport.\n"
+            "Changing a value above then replaces them, including any changes\n"
+            "you made to them by hand.",
+            self._create,
+        )
+        self.add_button("Remove lights", "Remove only these lights.", self._remove)
+
+    def describe(self):
+        return self.fields["light_rig"].get()

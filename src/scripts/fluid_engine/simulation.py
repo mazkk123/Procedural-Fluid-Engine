@@ -19,13 +19,13 @@ from .settings import (
 
 # Scene units are not metres and one second is not one second of screen time,
 # so these turn the friendly 0-10 slider values into useful solver values.
-SOUND_SPEED_SQUARED_PER_STIFFNESS = 400.0
+SOUND_SPEED_SQUARED_PER_STIFFNESS = 800.0
 VISCOSITY_PER_UNIT = 30.0
 # Numerical viscosity that stops impacts from launching stray particles.
-ARTIFICIAL_VISCOSITY = 0.03
+ARTIFICIAL_VISCOSITY = 0.02
 # Impacts are just as violent when the fluid is soft, so damping never drops
 # below what a fluid with this sound speed would get.
-MIN_DAMPING_SPEED = 30.0
+MIN_DAMPING_SPEED = 45.0
 # Damping is the same for every count from here up. If it kept shrinking with
 # the particles, a detailed result would splash far more than its draft.
 DAMPING_REFERENCE_COUNT = 5000
@@ -79,7 +79,7 @@ def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
         * max(sound_speed, MIN_DAMPING_SPEED)
         * settings.density
     )
-    return solver_type.from_physics(
+    solver = solver_type.from_physics(
         positions=emitter.emit(settings.particle_count),
         frame_duration=settings.time_step,
         spacing=spacing,
@@ -94,12 +94,13 @@ def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
         bounciness=settings.bounciness,
         initial_velocity=settings.initial_velocity,
     )
+    solver.calibrate_mass()
+    return solver
 
 
-def display_radius(settings: SimulationSettings) -> float:
-    """Radius at which particles are drawn; a size of 1 makes them just touch."""
-    spacing = make_emitter(settings).spacing(settings.particle_count)
-    return 0.5 * settings.particle_size * spacing
+def particle_spacing(settings: SimulationSettings) -> float:
+    """Distance between neighbouring particles in the undisturbed fluid."""
+    return make_emitter(settings).spacing(settings.particle_count)
 
 
 @dataclass

@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 
 from .. import dependencies
+from ..core.surfacing import best_splatter
+from ..lighting import make_lights
 from ..scene.assets import Asset
 from ..session import FluidSession
 from ..settings import SimulationSettings
@@ -14,6 +16,8 @@ from .sections import (
     ContainerSection,
     EmitterSection,
     FluidSection,
+    LightSection,
+    LookSection,
     ParticleSection,
     SimulationSection,
 )
@@ -41,17 +45,21 @@ class FluidPanel:
 
     def __init__(self, session: FluidSession):
         self.session = session
+        self._created_lights = None
         self.scene = session.scene
         self.settings = SimulationSettings()
 
         self.container = ContainerSection(1, self._load_asset, self._fit_selection)
         self.emitter = EmitterSection(3, self._centre_emitter)
+        self.look = LookSection(6, self._copy_mesh)
         self.sections = [
             self.container,
             FluidSection(2),
             self.emitter,
-            ParticleSection(4),
+            ParticleSection(4, self._limit_drawing),
             SimulationSection(5),
+            self.look,
+            LightSection(7, self._create_lights, self._remove_lights),
         ]
 
         self.widget = QtWidgets.QWidget()
@@ -159,7 +167,8 @@ class FluidPanel:
         self.scene_timer.start()
 
     def _update_scene(self) -> None:
-        self._attempt(self.session.update_look, self.settings)
+        self._attempt(self.scene.update_look, self.settings)
+        self._attempt(self._update_lights)
         if self.guides.isChecked():
             self._attempt(self._update_guides)
 
@@ -264,6 +273,7 @@ class FluidPanel:
             return
         if self._attempt(dependencies.install_numba):
             best_solver.cache_clear()
+            best_splatter.cache_clear()
             ready = turbo_available()
             self.turbo_button.setVisible(not ready)
             self._update_summary()
@@ -272,6 +282,45 @@ class FluidPanel:
                 if ready
                 else "The fast engine does not work in this version of Maya."
             )
+
+    def _limit_drawing(self, percent: int) -> None:
+        self.look.set_values({"viewport_percent": percent})
+
+    def _copy_mesh(self) -> None:
+        def copy():
+            self.status.setText("Created {}.".format(self.scene.copy_mesh()))
+
+        self._attempt(copy)
+
+    def _create_lights(self) -> None:
+        def create():
+            lights = make_lights(self.settings)
+            self.scene.create_lights(lights)
+            self._created_lights = lights
+            self.status.setText("Created {} lights.".format(len(lights)))
+
+        self._attempt(create)
+
+    def _update_lights(self) -> None:
+        """Keep the lights in step, but only once the user has created them."""
+        if self._created_lights is None:
+            return
+        lights = make_lights(self.settings)
+        if lights == self._created_lights:
+            return
+        if self.scene.has_lights():
+            self.scene.create_lights(lights)
+            self._created_lights = lights
+        else:
+            self._created_lights = None  # Deleted by hand, so leave it at that.
+
+    def _remove_lights(self) -> None:
+        def remove():
+            found = self.scene.delete_lights()
+            self._created_lights = None
+            self.status.setText("Lights removed." if found else "There are no lights.")
+
+        self._attempt(remove)
 
     def _update_guides(self) -> None:
         if self.guides.isChecked():

@@ -90,3 +90,44 @@ class DotsGlyph(Glyph):
             x = 0.2 + 0.3 * (index % 3) + amount * dx
             y = 0.2 + 0.3 * (index // 3) + amount * dy
             painter.drawEllipse(Point(x, y), 0.05, 0.05)
+
+
+class WaveGlyph(Glyph):
+    """A smooth, continuous surface."""
+
+    def _draw(self, painter):
+        path = QtGui.QPainterPath(Point(0.05, 0.45))
+        path.cubicTo(0.25, 0.1, 0.35, 0.1, 0.5, 0.45)
+        path.cubicTo(0.65, 0.8, 0.75, 0.8, 0.95, 0.45)
+        path.lineTo(0.95, 0.9)
+        path.lineTo(0.05, 0.9)
+        path.closeSubpath()
+        painter.drawPath(path)
+
+
+class StudioGlyph(Glyph):
+    """Three lights around a subject."""
+
+    def _draw(self, painter):
+        painter.drawEllipse(Point(0.5, 0.55), 0.14, 0.14)
+        painter.setBrush(painter.pen().color())
+        for x, y in ((0.12, 0.85), (0.88, 0.85), (0.5, 0.1)):
+            painter.drawEllipse(Point(x, y), 0.07, 0.07)
+
+
+class SunGlyph(Glyph):
+    def _draw(self, painter):
+        painter.drawEllipse(Point(0.5, 0.5), 0.2, 0.2)
+        for _ in range(8):
+            painter.translate(0.5, 0.5)
+            painter.rotate(45)
+            painter.translate(-0.5, -0.5)
+            painter.drawLine(Point(0.5, 0.05), Point(0.5, 0.18))
+
+
+class SpotGlyph(Glyph):
+    """A cone of light from above."""
+
+    def _draw(self, painter):
+        points = [(0.4, 0.1), (0.6, 0.1), (0.85, 0.85), (0.15, 0.85)]
+        painter.drawPolygon(QtGui.QPolygonF([Point(*p) for p in points]))

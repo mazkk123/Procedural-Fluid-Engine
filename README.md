@@ -11,7 +11,8 @@ Version 2 is a rewrite of the original script for current versions of Maya:
 | --- | --- | --- |
 | Maya | Python 2 only | 2022 and later (Python 3) |
 | Particles | up to about 2,500 | up to 1,000,000 |
-| In the scene | one keyframed sphere and material per particle | one mesh, driven by a cache file |
+| In the scene | one keyframed sphere and material per particle | particles or a liquid surface, as one mesh driven by a cache file |
+| Lights | none | three ready-made setups |
 | Interface | seven tabs in a fixed window | one dockable panel, in the order you use it |
 
 ## Installing
@@ -41,6 +42,12 @@ down the steps:
 3. **Starting shape**: the block of fluid at the first frame.
 4. **Detail**: pick a quality. Start with *Draft*.
 5. **Timing**: length and speed.
+6. **Look**: show the result as separate *Particles* or as one liquid *Surface*.
+   You can switch without simulating again. *Copy this frame to a mesh* makes an
+   ordinary mesh for modelling or export.
+7. **Lights**: pick a studio, sunlight or spotlight setup and press *Create lights*.
+   It fits itself around your container and switches the viewports to scene
+   lighting. Changing its values afterwards replaces the lights.
 
 Then press **Simulate**. The fluid appears frame by frame with the time left, and
 *Cancel* keeps the frames that are finished. Each step shows its current choice in
@@ -51,8 +58,13 @@ Good to know:
 
 - More particles add detail to the *same amount* of fluid. Particle mass and
   spacing follow from the count. Make the emitter bigger for more fluid.
-- *Shown* (under Detail) is the percentage of particles that are drawn. *Extreme*
+- *Shown* (under Look) is the percentage of particles that are drawn. *Extreme*
   lowers it to keep playback usable, so set it back to 100 before rendering.
+- The surface is always built from all of the particles. Its number of vertices
+  changes from frame to frame, so renderers cannot add motion blur to it.
+- *Clarity* (under Fluid) makes the surface see-through. For realistic refraction,
+  assign your renderer's own glass or liquid material instead.
+- The lights are standard Maya spot and directional lights, without distance decay.
 - The container is a simple shape, not the model itself, and it does not follow
   the model if you move it.
 - The result is saved with the scene and can be rendered or exported to Alembic.
@@ -67,10 +79,12 @@ engine and default settings. Drawing in Maya comes on top of this.
 | Quality | Particles | Time per frame | 120 frames on disk |
 | --- | --- | --- | --- |
 | Medium | 5,000 | 0.03 s | 7 MB |
-| High | 25,000 | 0.13 s | 36 MB |
-| Ultra | 100,000 | 0.7 s | 144 MB |
-| Extreme | 500,000 | 5 s | 720 MB |
-| The most | 1,000,000 | 12 s | 1.4 GB |
+| High | 25,000 | 0.2 s | 36 MB |
+| Ultra | 100,000 | 1 s | 144 MB |
+| Extreme | 500,000 | 7 s | 720 MB |
+| The most | 1,000,000 | 18 s | 1.4 GB |
+
+Building the surface took another 0.1 s at 100,000 particles and 0.5 s at 500,000.
 
 Splashes are finer and livelier at higher qualities, so check the timing with
 *Medium* rather than *Draft* if they matter.
@@ -79,7 +93,7 @@ Splashes are finer and livelier at higher qualities, so check the timing with
 
 Each part of the tool has an abstract base class. To extend it, write a subclass
 and, where there is one, add it to the dictionary at the end of the file. New
-emitters, containers and particle shapes then appear in the panel by themselves.
+emitters, containers, particle shapes and light setups then appear in the panel by themselves.
 
 | Base class | File in `src/scripts/fluid_engine` | Implementations |
 | --- | --- | --- |
@@ -89,6 +103,9 @@ emitters, containers and particle shapes then appear in the panel by themselves.
 | `Emitter`, `Distribution` | `core/emitters.py` | cylinder, box; uniform, random |
 | `Collider` | `core/colliders.py` | cup, box, floor |
 | `FluidSolver` | `core/solver.py` | SPH, and the compiled version in `core/turbo.py` |
+| `Representation` | `representations.py` | particles, surface |
+| `Surfacer`, `Splatter` | `core/surfacing.py`, `core/splatting.py` | surface nets; NumPy and compiled |
+| `LightRig` | `lighting.py` | studio, sunlight, spotlight |
 | `ParticleShape` | `shapes.py` | octahedron, icosahedron, icosphere |
 | `SceneAdapter` | `scene/base.py` | Maya |
 | `Field`, `Section` | `ui/fields.py`, `ui/sections.py` | the panel's controls and steps |

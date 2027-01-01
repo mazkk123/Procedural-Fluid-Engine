@@ -214,3 +214,12 @@ def test_extra_detail_does_not_make_the_fluid_splashier():
         for count in (5000, 20000)
     ]
     assert solvers[0].viscosity == pytest.approx(solvers[1].viscosity)
+
+
+def test_fluid_does_not_swell_when_released():
+    settings = SimulationSettings(particle_count=1500, distribution="Random")
+    solver = make_solver(settings)
+    for _ in range(40):
+        list(solver.advance())
+    offset = solver.positions - settings.emitter_center
+    assert np.percentile(np.hypot(offset[:, 0], offset[:, 2]), 98) < 0.88

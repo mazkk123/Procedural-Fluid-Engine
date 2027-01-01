@@ -196,15 +196,45 @@ def test_more_options_and_irrelevant_fields(panel):
     assert rim.isHidden() and container.header.summary.startswith("Box")
 
 
-def test_size_changes_use_the_simulated_spacing(panel, scene):
-    panel.sections[3].set_values({"particle_count": 100})
-    panel.sections[4].set_values({"frame_count": 2})
-    panel.run_button.click()
-    finish(panel)
-    before = scene.fluid.radius
-    panel.sections[3].set_values({"particle_count": 90000, "particle_size": 2.0})
+def test_look_switches_without_simulating(panel, scene):
+    look = panel.look
+    size, detail = look.fields["particle_size"], look.fields["surface_detail"]
+    assert detail.widget.isHidden() and not size.widget.isHidden()
+    press(look.kind, "Surface")
+    assert size.widget.isHidden() and not detail.widget.isHidden()
+    assert look.more.isHidden()  # nothing would appear
     panel._update_scene()
-    assert scene.look[2] == pytest.approx(2 * before)
+    assert scene.look.display_as == "Surface" and not panel.session.running
+
+
+def test_copying_the_mesh(panel, scene):
+    panel._copy_mesh()
+    assert "no fluid" in panel.status.text()
+    scene.fluid = object()
+    panel._copy_mesh()
+    assert panel.status.text() == "Created copy."
+
+
+def test_lights_follow_the_settings_once_created(panel, scene):
+    lights = panel.sections[6]
+    press(lights.fields["light_rig"], "Sunlight")
+    panel._update_scene()
+    assert scene.lights == []
+    panel._create_lights()
+    assert [light.name for light in scene.lights] == ["sun", "sky"]
+    untouched = scene.lights
+    panel.sections[1].set_values({"viscosity": 1.0})
+    panel._update_scene()
+    assert scene.lights is untouched  # manual changes survive unrelated edits
+    lights.set_values({"light_brightness": 2.0})
+    panel._update_scene()
+    assert scene.lights[0].intensity == pytest.approx(2.2)
+    scene.lights = []  # deleted by hand
+    lights.set_values({"light_brightness": 1.0})
+    panel._update_scene()
+    assert scene.lights == []
+    panel._remove_lights()
+    assert "no lights" in panel.status.text()
 
 
 def test_without_the_fast_engine(app, scene, monkeypatch):

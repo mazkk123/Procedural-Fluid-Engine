@@ -10,6 +10,7 @@ import numba
 import numpy as np
 
 from .solver import FluidSolver, SPHSolver, stable_step
+from .splatting import Splatter
 
 # Built into Numba. The alternative, TBB, can clash with Maya's own copy.
 numba.config.THREADING_LAYER = "workqueue"
@@ -171,6 +172,14 @@ class TurboSPHSolver(FluidSolver):
     def from_physics(cls, **physics):
         return cls(**physics)
 
+    def measure_density(self):
+        starts, order, cells, shape = _sort_into_cells(self.positions, self.radius)
+        result = np.empty(len(order))
+        result[order] = _densities(
+            self.positions[order], cells[order], starts, shape, self.radius, self.mass
+        )
+        return result
+
     def _stable_step(self):
         return stable_step(
             self.velocities,
@@ -198,3 +207,25 @@ class TurboSPHSolver(FluidSolver):
             positions, velocities, 0.5 * self.spacing, self.bounciness
         )
         self.positions[order], self.velocities[order] = positions, velocities
+
+
+@numba.njit(cache=True)
+def _splat(centres, weights, reach, field):
+    for i in range(len(centres)):
+        px, py, pz = centres[i, 0], centres[i, 1], centres[i, 2]
+        for x in range(int(np.ceil(px - reach)), int(px + reach) + 1):
+            for y in range(int(np.ceil(py - reach)), int(py + reach) + 1):
+                flat = 1.0 - ((x - px) ** 2 + (y - py) ** 2) / reach**2
+                if flat <= 0.0:
+                    continue
+                for z in range(int(np.ceil(pz - reach)), int(pz + reach) + 1):
+                    falloff = flat - (z - pz) ** 2 / reach**2
+                    if falloff > 0.0:
+                        field[x, y, z] += weights[i] * falloff * falloff * falloff
+
+
+class TurboSplatter(Splatter):
+    def splat(self, centres, weights, reach, shape):
+        field = np.zeros(tuple(shape))
+        _splat(centres, weights, float(reach), field)
+        return field

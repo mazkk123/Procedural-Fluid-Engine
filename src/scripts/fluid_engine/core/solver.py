@@ -50,6 +50,18 @@ class FluidSolver(ABC):
             elapsed = self.frame_duration if step == remaining else elapsed + step
             yield elapsed / self.frame_duration
 
+    def calibrate_mass(self) -> None:
+        """Make the starting arrangement neither compressed nor stretched.
+
+        Otherwise the fluid would swell as soon as it is let go.
+        """
+        usual = np.percentile(self.measure_density(), 90)
+        self.mass *= self.rest_density / usual
+
+    @abstractmethod
+    def measure_density(self) -> np.ndarray:
+        """Density at every particle, as things are now."""
+
     @abstractmethod
     def _stable_step(self) -> float:
         """Longest time step that is safe for the current state."""
@@ -147,6 +159,22 @@ class SPHSolver(FluidSolver):
             collider,
             **options
         )
+
+    @property
+    def rest_density(self):
+        return self.state.rest_density
+
+    @property
+    def mass(self):
+        return self.state.mass
+
+    @mass.setter
+    def mass(self, value):
+        self.state.mass = float(value)
+
+    def measure_density(self):
+        pairs = self.search.find(self.positions)
+        return self._density(pairs, self.kernel.evaluate(pairs.distance))
 
     def _stable_step(self):
         return stable_step(
