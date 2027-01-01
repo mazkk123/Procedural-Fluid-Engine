@@ -131,3 +131,55 @@ class SpotGlyph(Glyph):
     def _draw(self, painter):
         points = [(0.4, 0.1), (0.6, 0.1), (0.85, 0.85), (0.15, 0.85)]
         painter.drawPolygon(QtGui.QPolygonF([Point(*p) for p in points]))
+
+
+class EspressoGlyph(Glyph):
+    """Two streams that run into a small cup."""
+
+    def _draw(self, painter):
+        for x in (0.4, 0.6):
+            painter.drawLine(Point(x, 0.0), Point(x, 0.6))
+        draw_filled_cup(painter, 0.68, (0.5, 0.3, 0.1))
+
+
+class FlatWhiteGlyph(Glyph):
+    """A fuller cup of milky coffee with foam on top."""
+
+    def _draw(self, painter):
+        draw_filled_cup(painter, 0.45, (0.79, 0.6, 0.4))
+        painter.setBrush(QtGui.QColor("white"))
+        painter.drawEllipse(Point(0.5, 0.42), 0.2, 0.07)
+
+
+def draw_filled_cup(painter, level: float, colour) -> None:
+    """A cup that is filled up to ``level``, where 0.9 is its floor."""
+    lean = 0.17 * (0.9 - level) / 0.6
+    liquid = [(0.28 - lean, level), (0.72 + lean, level), (0.72, 0.9), (0.28, 0.9)]
+    painter.save()
+    painter.setPen(QtCore.Qt.NoPen)
+    painter.setBrush(QtGui.QColor.fromRgbF(*colour))
+    painter.drawPolygon(QtGui.QPolygonF([Point(*p) for p in liquid]))
+    painter.restore()
+    cup = [(0.11, 0.3), (0.28, 0.9), (0.72, 0.9), (0.89, 0.3)]
+    painter.drawPolyline(QtGui.QPolygonF([Point(*p) for p in cup]))
+
+
+class StirredGlyph(Glyph):
+    """Two colours that fade into each other."""
+
+    def _draw(self, painter):
+        shades = QtGui.QLinearGradient(Point(0.0, 0.1), Point(0.0, 0.9))
+        shades.setColorAt(0.0, QtGui.QColor("white"))
+        shades.setColorAt(1.0, QtGui.QColor.fromRgbF(0.5, 0.3, 0.1))
+        painter.setBrush(shades)
+        painter.drawRect(QtCore.QRectF(0.15, 0.1, 0.7, 0.8))
+
+
+class LayersGlyph(Glyph):
+    """Two colours with a sharp edge between them."""
+
+    def _draw(self, painter):
+        painter.setBrush(QtGui.QColor("white"))
+        painter.drawRect(QtCore.QRectF(0.15, 0.1, 0.7, 0.35))
+        painter.setBrush(QtGui.QColor.fromRgbF(0.5, 0.3, 0.1))
+        painter.drawRect(QtCore.QRectF(0.15, 0.45, 0.7, 0.45))

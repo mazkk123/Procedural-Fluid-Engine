@@ -31,14 +31,30 @@ class MeshData:
     # Meshes with equal keys have the same faces and normals, so these can be
     # reused. None means that they are different on every frame.
     topology_key: Optional[Hashable] = None
+    tints: Optional[np.ndarray] = None  # (n,), if there are several liquids
 
 
 class Representation(ABC):
     """Builds the mesh that is shown for one frame."""
 
+    def build(self, particles: np.ndarray, options: DisplayOptions) -> MeshData:
+        """The mesh for the rows of a cache, which can have a tint column.
+
+        Particles that have not been poured yet are left out.
+        """
+        particles = self._select(particles, options)
+        particles = particles[np.isfinite(particles[:, 0])]
+        tints = particles[:, 3] if particles.shape[1] > 3 else None
+        if not len(particles):
+            return MeshData(np.empty((0, 3)), np.empty((0, 3), int), np.empty((0, 3)))
+        return self._build(particles[:, :3], tints, options)
+
+    def _select(self, particles, options) -> np.ndarray:
+        return particles
+
     @abstractmethod
-    def build(self, centres: np.ndarray, options: DisplayOptions) -> MeshData:
-        """The mesh for particles at ``centres``."""
+    def _build(self, centres, tints, options) -> MeshData:
+        """The mesh for particles at ``centres``, of which there is at least one."""
 
 
 class ParticleRepresentation(Representation):
@@ -47,11 +63,12 @@ class ParticleRepresentation(Representation):
     def __init__(self):
         self._previous = MeshData(np.empty(0), np.empty(0), np.empty(0), None)
 
-    def build(self, centres, options):
-        shown = max(len(centres) * options.percent // 100, 1)
-        if shown < len(centres):
-            # An even selection, which is the same on every frame.
-            centres = centres[np.arange(shown) * len(centres) // shown]
+    def _select(self, particles, options):
+        # An even selection, which is the same on every frame.
+        shown = max(len(particles) * options.percent // 100, 1)
+        return particles[np.arange(shown) * len(particles) // shown]
+
+    def _build(self, centres, tints, options):
         shape = list(PARTICLE_SHAPES.values())[options.shape]
         key = (options.shape, len(centres))
         if key != self._previous.topology_key:
@@ -63,15 +80,20 @@ class ParticleRepresentation(Representation):
             )
         previous = self._previous
         points = shape.points(centres, options.radius)
-        return MeshData(points, previous.faces, previous.normals, key)
+        if tints is not None:
+            tints = np.repeat(tints, len(shape.vertices))
+        return MeshData(points, previous.faces, previous.normals, key, tints)
 
 
 class SurfaceRepresentation(Representation):
     """One continuous skin around all of the particles."""
 
-    def build(self, centres, options):
+    def _build(self, centres, tints, options):
         surfacer = SurfaceNets(options.surface_detail, options.surface_smoothing)
-        return MeshData(*surfacer.build(centres, options.spacing))
+        surface = surfacer.build(centres, options.spacing, tints)
+        return MeshData(
+            surface.points, surface.quads, surface.normals, None, surface.tints
+        )
 
 
 # The order is stored in Maya scenes as an enum, so only ever add to the end.

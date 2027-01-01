@@ -8,6 +8,7 @@ import sys
 import traceback
 
 import maya.api.OpenMaya as om
+import numpy as np
 
 try:
     import fluid_engine  # noqa: F401
@@ -54,6 +55,11 @@ class FluidParticleCache(om.MPxNode):
         kinds = om.MFnNumericData
         cls.start_frame = number.create("startFrame", "sf", kinds.kInt, 1)
         cls.cached_frames = number.create("cachedFrames", "cfr", kinds.kInt, 1)
+        # Which part of the particles to show; a count of 0 means all of them.
+        cls.first = number.create("firstParticle", "fp", kinds.kInt, 0)
+        number.setMin(0)
+        cls.count = number.create("particleCount", "pc", kinds.kInt, 0)
+        number.setMin(0)
         cls.radius = number.create("particleRadius", "pr", kinds.kFloat, 0.05)
         number.setMin(0.0)
         number.keyable = True
@@ -88,6 +94,8 @@ class FluidParticleCache(om.MPxNode):
             cls.time,
             cls.start_frame,
             cls.cached_frames,
+            cls.first,
+            cls.count,
             cls.radius,
             cls.shape,
             cls.percent,
@@ -112,12 +120,16 @@ class FluidParticleCache(om.MPxNode):
             time = block.inputValue(self.time).asTime().asUnits(om.MTime.uiUnit())
             frame = time - block.inputValue(self.start_frame).asInt()
             try:
-                centres = self._read(path).sample(
+                particles = self._read(path).sample(
                     frame, block.inputValue(self.cached_frames).asInt()
                 )
             except (OSError, ValueError) as error:
                 om.MGlobal.displayWarning("Cannot read fluid cache: {}".format(error))
             else:
+                first = block.inputValue(self.first).asInt()
+                count = block.inputValue(self.count).asInt()
+                if count:
+                    particles = particles[first : first + count]
                 options = DisplayOptions(
                     spacing=block.inputValue(self.spacing).asFloat(),
                     radius=block.inputValue(self.radius).asFloat(),
@@ -127,7 +139,8 @@ class FluidParticleCache(om.MPxNode):
                     surface_smoothing=block.inputValue(self.smoothing).asInt(),
                 )
                 kind = block.inputValue(self.display_as).asShort()
-                self._fill(data, self._representations[kind].build(centres, options))
+                mesh = self._representations[kind].build(particles, options)
+                self._fill(data, mesh)
         handle = block.outputValue(self.out_mesh)
         handle.setMObject(data)
         handle.setClean()
@@ -155,7 +168,15 @@ class FluidParticleCache(om.MPxNode):
         counts, connects, normals, vertex_ids = self._topology
         points = om.MPointArray(mesh_data.points.tolist())
         mesh = om.MFnMesh()
-        mesh.create(points, counts, connects, parent=data)
+        if mesh_data.tints is None:
+            mesh.create(points, counts, connects, parent=data)
+        else:
+            # The tint becomes the U coordinate, so that a ramp texture can turn
+            # it into a colour in any renderer. Ramps wrap around at 0 and 1.
+            tints = np.clip(mesh_data.tints, 0.002, 0.998).tolist()
+            along, across = om.MFloatArray(tints), om.MFloatArray([0.5] * len(tints))
+            mesh.create(points, counts, connects, along, across, parent=data)
+            mesh.assignUVs(counts, connects)
         mesh.setVertexNormals(normals, vertex_ids)
 
 

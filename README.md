@@ -12,6 +12,8 @@ Version 2 is a rewrite of the original script for current versions of Maya:
 | Maya | Python 2 only | 2022 and later (Python 3) |
 | Particles | up to about 2,500 | up to 1,000,000 |
 | In the scene | one keyframed sphere and material per particle | particles or a liquid surface, as one mesh driven by a cache file |
+| Liquids | one at a time | several that float, sink and blend, each with its own material |
+| Pouring | one block | portafilter spouts and a milk jug |
 | Lights | none | three ready-made setups |
 | Interface | seven tabs in a fixed window | one dockable panel, in the order you use it |
 
@@ -36,16 +38,20 @@ The picture at the top is a side view of your setup: where the fluid starts and
 roughly how high it will settle. Drag the fluid in it to move it. Below that, work
 down the steps:
 
-1. **Container**: add a machine and cup, or select any object and press *Fit to
+1. **Drink**: a *Single liquid* that drops in as a block, an *Espresso* from a
+   portafilter, or a *Flat white*. A drink also sets the liquid, timing and look to
+   suit it, and has sliders for how full the cup is, the milk, the foam and how
+   quickly everything blends.
+2. **Container**: add a machine and cup, or select any object and press *Fit to
    selected object*.
-2. **Fluid**: pick water, milk or coffee, then adjust the thickness and bounce.
-3. **Starting shape**: the block of fluid at the first frame.
-4. **Detail**: pick a quality. Start with *Draft*.
-5. **Timing**: length and speed.
-6. **Look**: show the result as separate *Particles* or as one liquid *Surface*.
+3. **Fluid**: pick water, milk or coffee, then adjust the thickness and bounce.
+4. **Starting shape**: the block of fluid at the first frame.
+5. **Detail**: pick a quality. Start with *Draft*.
+6. **Timing**: length and speed.
+7. **Look**: show the result as separate *Particles* or as one liquid *Surface*.
    You can switch without simulating again. *Copy this frame to a mesh* makes an
    ordinary mesh for modelling or export.
-7. **Lights**: pick a studio, sunlight or spotlight setup and press *Create lights*.
+8. **Lights**: pick a studio, sunlight or spotlight setup and press *Create lights*.
    It fits itself around your container and switches the viewports to scene
    lighting. Changing its values afterwards replaces the lights.
 
@@ -60,6 +66,15 @@ Good to know:
   spacing follow from the count. Make the emitter bigger for more fluid.
 - *Shown* (under Look) is the percentage of particles that are drawn. *Extreme*
   lowers it to keep playback usable, so set it back to 100 before rendering.
+- A flat white pours espresso first, then milk, then foam. Foam and crema are lighter
+  than coffee, so they float. To stretch the pour, raise *Frames*.
+- *Materials* (under Look) is for drinks. *Blended* is one mesh, whose colour follows
+  the mix of coffee and milk. That mix is stored as the U texture coordinate and
+  coloured by the ramp `coffeeWorks_fluid_colour`, so it works in any renderer and can
+  drive other textures too. *Separate* gives every liquid its own mesh and material,
+  to replace with the materials of your renderer.
+- Thin streams break into drops on their way down. More particles keep them together
+  for longer.
 - The surface is always built from all of the particles. Its number of vertices
   changes from frame to frame, so renderers cannot add motion blur to it.
 - *Clarity* (under Fluid) makes the surface see-through. For realistic refraction,
@@ -92,6 +107,9 @@ no more per step than compact ones. It chooses by itself on every step.
 The surface is likewise built only where there is fluid, so its detail does not drop
 as a spill widens. Spray is slower to wrap than a pool, and makes a heavier mesh.
 
+A drink takes longer, as it has more frames and covers more time in each: a flat
+white took about 35 s with 5,000 particles and 3 minutes with 25,000.
+
 Splashes are finer and livelier at higher qualities, so check the timing with
 *Medium* rather than *Draft* if they matter.
 
@@ -112,6 +130,8 @@ emitters, containers, particle shapes and light setups then appear in the panel 
 | `Representation` | `representations.py` | particles, surface |
 | `Surfacer`, `Splatter` | `core/surfacing.py`, `core/splatting.py` | surface nets; NumPy and compiled |
 | `LightRig` | `lighting.py` | studio, sunlight, spotlight |
+| `Recipe` | `recipes.py` | single liquid, espresso, flat white |
+| `Inflow` | `core/inflows.py` | block, spouts |
 | `CellLayout` | `core/cells.py` | dense grid, hash grid, automatic |
 | `ParticleShape` | `shapes.py` | octahedron, icosahedron, icosphere |
 | `SceneAdapter` | `scene/base.py` | Maya |

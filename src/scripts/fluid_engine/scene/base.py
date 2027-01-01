@@ -2,12 +2,21 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from ..lighting import Light
 from ..settings import SimulationSettings, Vector
 from .assets import Asset
+
+
+@dataclass
+class FluidPart:
+    """One of several liquids: a range of the particles in the cache."""
+
+    name: str
+    first: int
+    count: int
 
 
 @dataclass
@@ -18,6 +27,7 @@ class FluidCache:
     start_frame: int
     frame_count: int
     spacing: float  # distance between particles
+    parts: List[FluidPart] = field(default_factory=list)
 
 
 class SceneAdapter(ABC):
@@ -43,7 +53,7 @@ class SceneAdapter(ABC):
     def copy_mesh(self) -> str:
         """Copy the fluid, as it is on this frame, to an ordinary mesh.
 
-        Returns the name of the copy. Raises RuntimeError without a fluid.
+        Returns what it is called. Raises RuntimeError without a fluid.
         """
 
     @abstractmethod

@@ -6,6 +6,12 @@ from contextlib import contextmanager
 
 from maya import cmds
 
+from ..recipes import (
+    FROTHY,
+    INGREDIENT_NAMES,
+    blended_colour,
+    liquid_called,
+)
 from ..representations import REPRESENTATIONS
 from ..shapes import PARTICLE_SHAPES
 from .assets import PROJECT_ROOT
@@ -18,12 +24,22 @@ PLUGIN_PATH = "{}/src/plug-ins/{}.py".format(
 NODE_TYPE = "fluidParticleCache"
 
 FLUID = "coffeeWorks_fluid"
-CACHE_NODE = FLUID + "_cache"
-MATERIAL = FLUID + "_material"
-SHADING_GROUP = FLUID + "_SG"
+# The names of the nodes that belong to FLUID, or to one of its liquids.
+CACHE_NODE = "{}_cache"
+MATERIAL = "{}_material"
+SHADING_GROUP = "{}_SG"
+COLOUR_RAMP = "{}_colour"
+CLARITY_RAMP = "{}_clarity"
+PLACEMENT = "{}_placement"
 GUIDES = "coffeeWorks_guides"
 LIGHTS = "coffeeWorks_lights"
 ASSET_GROUP = "coffeeWorks_{}"
+RAMP_STOPS = 6
+
+
+def liquid_names() -> dict:
+    """Name of the mesh of every liquid that could be in the scene."""
+    return {name: "{}_{}".format(FLUID, name.lower()) for name in INGREDIENT_NAMES}
 
 
 @contextmanager
@@ -65,7 +81,11 @@ def restore_selection(names) -> None:
 
 
 class MayaScene(SceneAdapter):
-    """Shows the whole fluid as one mesh, generated from the cache by a node."""
+    """Shows the whole fluid as one mesh, generated from the cache by a node.
+
+    If there are several liquids, each also has a mesh and a material of its
+    own. Only one of the two versions is visible at a time.
+    """
 
     def cache_directory(self):
         root = cmds.workspace(query=True, rootDirectory=True)
@@ -75,18 +95,15 @@ class MayaScene(SceneAdapter):
         self._load_plugin()
         with undo_chunk():
             self.delete_fluid()
-            transform = cmds.createNode("transform", name=FLUID, skipSelect=True)
-            mesh = cmds.createNode(
-                "mesh", name=FLUID + "Shape", parent=transform, skipSelect=True
-            )
-            node = cmds.createNode(NODE_TYPE, name=CACHE_NODE, skipSelect=True)
-            cmds.setAttr(node + ".cacheFile", cache.path, type="string")
-            cmds.setAttr(node + ".startFrame", cache.start_frame)
-            cmds.setAttr(node + ".cachedFrames", 1)
-            cmds.setAttr(node + ".particleSpacing", cache.spacing)
-            cmds.connectAttr("time1.outTime", node + ".time")
-            cmds.connectAttr(node + ".outMesh", mesh + ".inMesh")
-            self._assign_material(mesh)
+            self._create_mesh(FLUID, cache)
+            names = liquid_names()
+            for part in cache.parts:
+                self._create_mesh(names[part.name], cache, part)
+            if cache.parts:
+                self._add_ramps()
+                # Viewports leave out textures until they are told otherwise.
+                for panel in cmds.getPanel(type="modelPanel") or []:
+                    cmds.modelEditor(panel, edit=True, displayTextures=True)
             self._apply_look(settings)
 
             end = cache.start_frame + cache.frame_count - 1
@@ -99,7 +116,9 @@ class MayaScene(SceneAdapter):
 
     def show_frame(self, frame, frames_done):
         with undo_disabled():
-            cmds.setAttr(CACHE_NODE + ".cachedFrames", frames_done)
+            for mesh in self._meshes():
+                node = CACHE_NODE.format(mesh)
+                cmds.setAttr(node + ".cachedFrames", frames_done)
             cmds.currentTime(frame)
 
     def update_look(self, settings):
@@ -110,7 +129,11 @@ class MayaScene(SceneAdapter):
         if not cmds.objExists(FLUID):
             raise RuntimeError("There is no fluid to copy. Simulate one first.")
         # A duplicate leaves the cache node behind, so it no longer animates.
-        return cmds.duplicate(FLUID, name=FLUID + "_mesh1")[0]
+        return ", ".join(
+            cmds.duplicate(mesh, name=mesh + "_mesh1")[0]
+            for mesh in self._meshes()
+            if cmds.getAttr(mesh + ".visibility")
+        )
 
     def create_lights(self, lights):
         with undo_disabled():
@@ -134,7 +157,17 @@ class MayaScene(SceneAdapter):
 
     def delete_fluid(self):
         with undo_chunk():
-            return delete_nodes(FLUID, CACHE_NODE, SHADING_GROUP, MATERIAL)
+            kinds = (
+                "{}",
+                CACHE_NODE,
+                SHADING_GROUP,
+                MATERIAL,
+                COLOUR_RAMP,
+                CLARITY_RAMP,
+                PLACEMENT,
+            )
+            names = [FLUID] + list(liquid_names().values())
+            return delete_nodes(*[k.format(name) for name in names for k in kinds])
 
     def load_asset(self, asset):
         # Maya reads OBJ files through the plug-in that also exports them.
@@ -185,27 +218,127 @@ class MayaScene(SceneAdapter):
         restore_selection(selected)
 
     @staticmethod
-    def _apply_look(settings):
+    def _meshes():
+        names = [FLUID] + list(liquid_names().values())
+        return [name for name in names if cmds.objExists(CACHE_NODE.format(name))]
+
+    def _create_mesh(self, name, cache, part=None):
+        transform = cmds.createNode("transform", name=name, skipSelect=True)
+        mesh = cmds.createNode(
+            "mesh", name=name + "Shape", parent=transform, skipSelect=True
+        )
+        node = cmds.createNode(
+            NODE_TYPE, name=CACHE_NODE.format(name), skipSelect=True
+        )
+        cmds.setAttr(node + ".cacheFile", cache.path, type="string")
+        cmds.setAttr(node + ".startFrame", cache.start_frame)
+        cmds.setAttr(node + ".cachedFrames", 1)
+        cmds.setAttr(node + ".particleSpacing", cache.spacing)
+        if part:
+            cmds.setAttr(node + ".firstParticle", part.first)
+            cmds.setAttr(node + ".particleCount", part.count)
+        cmds.connectAttr("time1.outTime", node + ".time")
+        cmds.connectAttr(node + ".outMesh", mesh + ".inMesh")
+        self._assign_material(mesh, name)
+
+    def _apply_look(self, settings):
+        # Go by what is in the scene. The recipe may have changed since then.
+        names = {
+            name: mesh
+            for name, mesh in liquid_names().items()
+            if cmds.objExists(mesh)
+        }
         surface = settings.display_as == "Surface"
-        if cmds.objExists(MATERIAL):
-            cmds.setAttr(MATERIAL + ".color", *settings.colour, type="double3")
-            # Thousands of see-through particles would only look like noise.
-            clear = [settings.clarity if surface else 0.0] * 3
-            cmds.setAttr(MATERIAL + ".transparency", *clear, type="double3")
-            # A liquid has small, sharp highlights.
-            cmds.setAttr(MATERIAL + ".eccentricity", 0.1 if surface else 0.3)
-        if cmds.objExists(CACHE_NODE):
-            spacing = cmds.getAttr(CACHE_NODE + ".particleSpacing")
-            values = {
-                "displayAs": list(REPRESENTATIONS).index(settings.display_as),
-                "particleRadius": 0.5 * settings.particle_size * spacing,
-                "particleShape": list(PARTICLE_SHAPES).index(settings.particle_shape),
-                "displayPercent": settings.viewport_percent,
-                "surfaceDetail": settings.surface_detail,
-                "surfaceSmoothing": settings.surface_smoothing,
-            }
-            for name, value in values.items():
-                cmds.setAttr("{}.{}".format(CACHE_NODE, name), value)
+        separate = bool(names) and settings.materials == "Separate"
+        for name, mesh in names.items():
+            self._show(mesh, separate)
+            self._style(mesh, liquid_called(name, settings), surface, name in FROTHY)
+            self._shape(mesh, settings)
+        if cmds.objExists(FLUID):
+            self._show(FLUID, not separate)
+        self._shape(FLUID, settings)
+        if not cmds.objExists(COLOUR_RAMP.format(FLUID)):
+            self._style(FLUID, liquid_called("", settings), surface)
+            return
+        # Tints run from the first liquid to the last one.
+        present = list(names) or ["Coffee"]
+        first, last = (liquid_called(present[i], settings) for i in (0, -1))
+        for stop in range(RAMP_STOPS):
+            amount = stop / (RAMP_STOPS - 1.0)
+            clarity = first.clarity * (1.0 - amount) + last.clarity * amount
+            self._set_stop(
+                COLOUR_RAMP,
+                stop,
+                amount,
+                blended_colour(first.colour, last.colour, amount),
+            )
+            self._set_stop(
+                CLARITY_RAMP, stop, amount, [clarity if surface else 0.0] * 3
+            )
+
+    @staticmethod
+    def _show(mesh, visible):
+        # Maya normally skips hidden meshes, so these cost next to nothing.
+        cmds.setAttr(mesh + ".visibility", visible)
+
+    @staticmethod
+    def _style(mesh, liquid, surface, frothy=False):
+        material = MATERIAL.format(mesh)
+        if not cmds.objExists(material):
+            return
+        cmds.setAttr(material + ".color", *liquid.colour, type="double3")
+        # Thousands of see-through particles would only look like noise.
+        clear = [liquid.clarity if surface else 0.0] * 3
+        cmds.setAttr(material + ".transparency", *clear, type="double3")
+        # A liquid has small, sharp highlights, and froth hardly any.
+        sharp = surface and not frothy
+        cmds.setAttr(material + ".eccentricity", 0.1 if sharp else 0.3)
+        shine = [0.15 if frothy else 0.5] * 3
+        cmds.setAttr(material + ".specularColor", *shine, type="double3")
+
+    @staticmethod
+    def _shape(mesh, settings):
+        node = CACHE_NODE.format(mesh)
+        if not cmds.objExists(node):
+            return
+        spacing = cmds.getAttr(node + ".particleSpacing")
+        values = {
+            "displayAs": list(REPRESENTATIONS).index(settings.display_as),
+            "particleRadius": 0.5 * settings.particle_size * spacing,
+            "particleShape": list(PARTICLE_SHAPES).index(settings.particle_shape),
+            "displayPercent": settings.viewport_percent,
+            "surfaceDetail": settings.surface_detail,
+            "surfaceSmoothing": settings.surface_smoothing,
+        }
+        for name, value in values.items():
+            cmds.setAttr("{}.{}".format(node, name), value)
+
+    @staticmethod
+    def _add_ramps():
+        """Colour the shared mesh by its U coordinate, which holds the tint."""
+        placement = cmds.shadingNode(
+            "place2dTexture",
+            asUtility=True,
+            name=PLACEMENT.format(FLUID),
+            skipSelect=True,
+        )
+        material = MATERIAL.format(FLUID)
+        for name, target in ((COLOUR_RAMP, "color"), (CLARITY_RAMP, "transparency")):
+            ramp = cmds.shadingNode(
+                "ramp", asTexture=True, name=name.format(FLUID), skipSelect=True
+            )
+            cmds.setAttr(ramp + ".type", 1)  # along U
+            cmds.setAttr(ramp + ".interpolation", 1)  # linear
+            cmds.connectAttr(placement + ".outUV", ramp + ".uvCoord")
+            cmds.connectAttr(placement + ".outUvFilterSize", ramp + ".uvFilterSize")
+            cmds.connectAttr(ramp + ".outColor", "{}.{}".format(material, target))
+        cmds.setAttr(material + ".eccentricity", 0.15)
+
+    @staticmethod
+    def _set_stop(ramp, stop, position, colour):
+        entry = "{}.colorEntryList[{}]".format(ramp.format(FLUID), stop)
+        cmds.setAttr(entry + ".position", position)
+        cmds.setAttr(entry + ".color", *colour, type="double3")
 
     @staticmethod
     def _add_light(light):
@@ -248,12 +381,15 @@ class MayaScene(SceneAdapter):
             cmds.loadPlugin(PLUGIN_PATH)
 
     @staticmethod
-    def _assign_material(mesh):
+    def _assign_material(shape, name):
         material = cmds.shadingNode(
-            "blinn", asShader=True, name=MATERIAL, skipSelect=True
+            "blinn", asShader=True, name=MATERIAL.format(name), skipSelect=True
         )
         group = cmds.sets(
-            name=SHADING_GROUP, renderable=True, noSurfaceShader=True, empty=True
+            name=SHADING_GROUP.format(name),
+            renderable=True,
+            noSurfaceShader=True,
+            empty=True,
         )
         cmds.connectAttr(material + ".outColor", group + ".surfaceShader")
-        cmds.sets(mesh, edit=True, forceElement=group)
+        cmds.sets(shape, edit=True, forceElement=group)

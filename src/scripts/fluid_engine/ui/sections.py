@@ -7,12 +7,14 @@ from typing import Callable, Dict, List
 from ..core.colliders import COLLIDERS
 from ..core.emitters import DISTRIBUTIONS, EMITTERS
 from ..lighting import LIGHT_RIGS
+from ..recipes import RECIPES, is_drink
 from ..representations import REPRESENTATIONS
 from ..scene.assets import Asset, assets_of_kind
 from ..settings import (
     COFFEE_ROASTS,
     COMFORTABLE_VIEWPORT_PARTICLES,
     FLUID_PRESETS,
+    MATERIAL_STYLES,
     MAX_PARTICLES,
     MIN_PARTICLES,
     QUALITY_LEVELS,
@@ -33,8 +35,12 @@ from .glyphs import (
     CylinderGlyph,
     DotsGlyph,
     DropGlyph,
+    EspressoGlyph,
+    FlatWhiteGlyph,
     FloorGlyph,
+    LayersGlyph,
     SpotGlyph,
+    StirredGlyph,
     StudioGlyph,
     SunGlyph,
     TankGlyph,
@@ -97,6 +103,9 @@ class Section(ABC):
 
     def refresh(self) -> None:
         """Update anything that depends on the current values."""
+
+    def adapt(self, settings: SimulationSettings) -> None:
+        """React to settings in other sections, such as the recipe."""
 
     def load(self, settings: SimulationSettings) -> None:
         for name, field in self.fields.items():
@@ -169,6 +178,98 @@ class Section(ABC):
             )
             widget.setVisible(shown)
             label.widget().setVisible(shown)
+
+
+class RecipeSection(Section):
+    """What to make. The other steps start from values that suit it."""
+
+    title = "Drink"
+
+    def __init__(self, number: int, recipe_chosen: Callable[[str], None]):
+        self._recipe_chosen = recipe_chosen
+        super().__init__(number)
+
+    def _build(self):
+        self.recipe = self.add(
+            "recipe",
+            ChoiceField(
+                "Make",
+                RECIPES,
+                "\n".join(
+                    "{}: {}".format(name, recipe.summary)
+                    for name, recipe in RECIPES.items()
+                )
+                + "\nPicking one also sets the liquid, timing and look to suit it.",
+                {
+                    "Single liquid": DropGlyph(),
+                    "Espresso": EspressoGlyph(),
+                    "Flat white": FlatWhiteGlyph(),
+                },
+            ),
+        )
+        self.recipe.on_change = self._picked
+        self.fill = self.add(
+            "cup_fill",
+            NumberField(
+                "Cup fill",
+                0.05,
+                0.95,
+                2,
+                "How full the cup is at the end, by volume.",
+                ends=("Shot", "Brimming"),
+            ),
+        )
+        self.milk = [
+            self.add(
+                "milk_share",
+                NumberField(
+                    "Milk",
+                    0.1,
+                    0.95,
+                    2,
+                    "Share of the drink that is milk. A flat white has about\n"
+                    "two parts of milk to one of espresso.",
+                    ends=("Strong", "Milky"),
+                ),
+            ),
+            self.add(
+                "foam_share",
+                NumberField(
+                    "Foam",
+                    0.02,
+                    0.6,
+                    2,
+                    "Share of the milk that is foam. It is poured last and floats.",
+                    ends=("Flat", "Frothy"),
+                ),
+            ),
+        ]
+        self.blending = self.add(
+            "blending",
+            NumberField(
+                "Blending",
+                0.0,
+                1.0,
+                2,
+                "How quickly the liquids take on each other's colour.",
+                ends=("Layered", "Stirred"),
+            ),
+        )
+
+    def _picked(self):
+        self._refresh()
+        self._recipe_chosen(self.recipe.get())
+
+    def refresh(self):
+        name = self.recipe.get()
+        poured = is_drink(name)
+        self.set_relevant(self.fill, poured)
+        self.set_relevant(self.blending, poured)
+        for field in self.milk:
+            self.set_relevant(field, name == "Flat white")
+
+    def describe(self):
+        return self.recipe.get()
 
 
 class ContainerSection(Section):
@@ -392,6 +493,10 @@ class FluidSection(Section):
         self.preset.set(match)
         self.set_relevant(self.roast, match == "Coffee")
 
+    def adapt(self, settings):
+        # In a drink this is only the first of the liquids.
+        self.header.setText("Coffee" if is_drink(settings.recipe) else self.title)
+
     def describe(self):
         return self.preset.get() or "Custom"
 
@@ -400,6 +505,8 @@ class EmitterSection(Section):
     """Where the fluid starts."""
 
     title = "Starting shape"
+
+    _poured = False
 
     def __init__(self, number: int, centre_over_container: Callable[[], None]):
         self._centre = centre_over_container
@@ -441,8 +548,8 @@ class EmitterSection(Section):
         )
         self.add_button(
             "Centre over container",
-            "Place the fluid above the middle of the container,\n"
-            "and narrow it if it is too wide to fall in.",
+            "Place it above the middle of the container, and make it\n"
+            "narrower if it is too wide to fall in.",
             self._centre,
         )
         self.add(
@@ -457,7 +564,7 @@ class EmitterSection(Section):
         )
         self.add(
             "emitter_center",
-            VectorField("Centre", "Middle of the block of fluid."),
+            VectorField("Centre", "Middle of the block of fluid, or of the spouts."),
             advanced=True,
         )
         self.add(
@@ -466,7 +573,22 @@ class EmitterSection(Section):
             advanced=True,
         )
 
+    def adapt(self, settings):
+        self._poured = is_drink(settings.recipe)
+        self.header.setText("Spouts" if self._poured else self.title)
+        for name, field in self.fields.items():
+            if name != "emitter_center":
+                self.set_relevant(field, not self._poured)
+        # It is all there is to set for spouts, so it should not be tucked away.
+        centre = self.fields["emitter_center"].widget
+        self._advanced = [widget for widget in self._advanced if widget is not centre]
+        if not self._poured:
+            self._advanced.append(centre)
+        self._refresh()
+
     def describe(self):
+        if self._poured:
+            return "{:g} high".format(self.fields["emitter_center"].get()[1])
         return "{}, {:g} high".format(
             self.fields["emitter_shape"].get(), self.fields["emitter_height"].get()
         )
@@ -586,6 +708,16 @@ class LookSection(Section):
                 {"Particles": DotsGlyph(True), "Surface": WaveGlyph()},
             ),
         )
+        self.materials = self.add(
+            "materials",
+            ChoiceField(
+                "Materials",
+                MATERIAL_STYLES,
+                "Blended: one mesh, with a colour that follows the mix of liquids.\n"
+                "Separate: a mesh and a material for each liquid, to style by hand.",
+                {"Blended": StirredGlyph(), "Separate": LayersGlyph()},
+            ),
+        )
         self.particle_fields = [
             self.add(
                 "particle_size",
@@ -661,6 +793,10 @@ class LookSection(Section):
             self.set_relevant(field, not surface)
         for field in self.surface_fields:
             self.set_relevant(field, surface)
+
+    def adapt(self, settings):
+        self.set_relevant(self.materials, is_drink(settings.recipe))
+        self._refresh()
 
     def describe(self):
         return self.kind.get()

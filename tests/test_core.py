@@ -12,12 +12,14 @@ from fluid_engine.core.forces import (
     Viscosity,
 )
 from fluid_engine.core.kernels import CohesionKernel, Kernel, Poly6Kernel
+from fluid_engine.core.liquids import Liquid, LiquidTable
 from fluid_engine.core.neighbours import BruteForceSearch, GridSearch, NeighbourSearch
 from fluid_engine.core.solver import FluidSolver, SPHSolver
 from fluid_engine.scene.base import SceneAdapter
 from fluid_engine.settings import FLUID_PRESETS, SimulationSettings
 from fluid_engine.shapes import PARTICLE_SHAPES, ParticleShape
-from fluid_engine.simulation import make_collider, make_solver
+from fluid_engine.recipes import make_collider
+from fluid_engine.simulation import make_solver
 
 
 @pytest.mark.parametrize(
@@ -99,15 +101,16 @@ def test_pair_force_directions():
     state = ParticleState(
         positions=np.array([[0.0, 0, 0], [0.7, 0, 0]]),
         velocities=np.array([[0.0, 0, 0], [0, 1, 0]]),
-        densities=np.array([1100.0, 1100.0]),
-        mass=1.0,
-        rest_density=1000.0,
+        crowding=np.array([1.1, 1.1]),
+        volume=1.0,
+        kinds=np.array([0, 0]),
+        liquids=LiquidTable([Liquid(1000.0, 10.0, 1.0, 1.0)]),
     )
     pairs = BruteForceSearch(1.0).find(state.positions)
     assert (pairs.first[0], pairs.second[0]) == (0, 1)
-    assert Pressure(1.0, 10).pair_acceleration(state, pairs)[0, 0] < 0
-    assert SurfaceTension(1.0, 1).pair_acceleration(state, pairs)[0, 0] > 0
-    assert Viscosity(1.0, 1).pair_acceleration(state, pairs)[0, 1] > 0
+    assert Pressure(1.0).pair_force(state, pairs)[0, 0] < 0
+    assert SurfaceTension(1.0).pair_force(state, pairs)[0, 0] > 0
+    assert Viscosity(1.0).pair_force(state, pairs)[0, 1] > 0
 
 
 def test_momentum_is_conserved_without_outside_forces():
@@ -118,8 +121,8 @@ def test_momentum_is_conserved_without_outside_forces():
     solver = make_solver(settings, SPHSolver)
     for _ in range(5):
         list(solver.advance())
-    assert np.abs(solver.state.velocities).max() > 0.01
-    np.testing.assert_allclose(solver.state.velocities.mean(axis=0), 0, atol=1e-9)
+    assert np.abs(solver.velocities).max() > 0.01
+    np.testing.assert_allclose(solver.velocities.mean(axis=0), 0, atol=1e-9)
 
 
 def test_free_fall_matches_gravity():
@@ -127,7 +130,7 @@ def test_free_fall_matches_gravity():
     solver = make_solver(settings, SPHSolver)
     for _ in range(20):
         list(solver.advance())
-    assert solver.state.velocities[:, 1].mean() == pytest.approx(-9.8 * 0.2)
+    assert solver.velocities[:, 1].mean() == pytest.approx(-9.8 * 0.2)
 
 
 @pytest.mark.parametrize("stiffness,viscosity", [(0.5, 0.0), (10.0, 10.0)])
@@ -192,9 +195,9 @@ def test_turbo_solver_matches_the_plain_one():
     turbo = make_solver(settings, TurboSPHSolver)
     for _ in range(15):
         assert len(list(plain.advance())) == len(list(turbo.advance()))
-    assert np.abs(plain.state.velocities).max() > 1
+    assert np.abs(plain.velocities).max() > 1
     np.testing.assert_allclose(turbo.positions, plain.positions, atol=1e-9)
-    np.testing.assert_allclose(turbo.velocities, plain.state.velocities, atol=1e-8)
+    np.testing.assert_allclose(turbo.velocities, plain.velocities, atol=1e-8)
 
 
 def test_extra_detail_does_not_make_the_fluid_splashier():
@@ -202,7 +205,8 @@ def test_extra_detail_does_not_make_the_fluid_splashier():
         make_solver(SimulationSettings(particle_count=count), SPHSolver)
         for count in (5000, 20000)
     ]
-    assert solvers[0].viscosity == pytest.approx(solvers[1].viscosity)
+    thickness = [solver.liquids.viscosity[0] for solver in solvers]
+    assert thickness[0] == pytest.approx(thickness[1])
 
 
 def test_fluid_does_not_swell_when_released():

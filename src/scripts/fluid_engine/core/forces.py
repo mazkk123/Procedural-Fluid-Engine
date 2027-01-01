@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .kernels import CohesionKernel, SpikyGradientKernel, ViscosityLaplacianKernel
+from .liquids import LiquidTable
 from .neighbours import NeighbourPairs
 
 
@@ -16,9 +17,21 @@ class ParticleState:
 
     positions: np.ndarray
     velocities: np.ndarray
-    densities: np.ndarray
-    mass: float
-    rest_density: float
+    # Particles per unit of volume. Unlike the mass density, this does not jump
+    # where a heavy liquid touches a light one.
+    crowding: np.ndarray
+    volume: float  # of one undisturbed particle; the same for every liquid
+    kinds: np.ndarray  # which of the liquids each particle belongs to
+    liquids: LiquidTable
+
+    @property
+    def masses(self) -> np.ndarray:
+        return self.volume * self.liquids.density[self.kinds]
+
+    @property
+    def squeeze(self) -> np.ndarray:
+        """Density relative to the undisturbed liquid, which is at 1."""
+        return self.volume * self.crowding
 
 
 class BodyForce(ABC):
@@ -33,14 +46,18 @@ class PairForce(ABC):
     """An equal and opposite force between two neighbouring particles."""
 
     @abstractmethod
-    def pair_acceleration(
-        self, state: ParticleState, pairs: NeighbourPairs
-    ) -> np.ndarray:
-        """Acceleration of the first particle in each pair, shape (pairs, 3).
+    def pair_force(self, state: ParticleState, pairs: NeighbourPairs) -> np.ndarray:
+        """Force on the first particle in each pair, shape (pairs, 3).
 
         The solver applies the negative to the second particle, which
         conserves momentum.
         """
+
+
+def pair_mean(values, state, pairs) -> np.ndarray:
+    """Average of a value of the liquids, for each pair of particles."""
+    each = values[state.kinds]
+    return 0.5 * (each[pairs.first] + each[pairs.second])
 
 
 class Gravity(BodyForce):
@@ -54,57 +71,59 @@ class Gravity(BodyForce):
 class Buoyancy(BodyForce):
     """Lifts sparse particles against gravity, like vapour leaving a surface.
 
-    At a strength of 1 an isolated particle becomes weightless.
+    At a strength of 1 an isolated particle becomes weightless. A liquid that
+    is lighter than another floats on it without any help from this.
     """
 
-    def __init__(self, strength: float, gravity):
-        self.strength = float(strength)
+    def __init__(self, gravity):
         self.gravity = np.asarray(gravity, dtype=float)
 
     def acceleration(self, state):
-        deficit = np.minimum(state.densities / state.rest_density - 1.0, 0.0)
-        return self.strength * deficit[:, None] * self.gravity
+        strength = state.liquids.buoyancy[state.kinds]
+        deficit = np.minimum(state.squeeze - 1.0, 0.0)
+        return (strength * deficit)[:, None] * self.gravity
 
 
 class Pressure(PairForce):
     """Pushes particles from crowded regions to sparse ones."""
 
-    def __init__(self, radius: float, sound_speed: float):
+    def __init__(self, radius: float):
         self.kernel = SpikyGradientKernel(radius)
-        self.sound_speed = float(sound_speed)
 
-    def pair_acceleration(self, state, pairs):
+    def pair_force(self, state, pairs):
+        liquids = state.liquids
+        firmness = (liquids.sound_speed**2 * liquids.density)[state.kinds]
         # Negative pressure is discarded, as it makes particles clump together.
-        pressure = self.sound_speed**2 * np.maximum(
-            state.densities - state.rest_density, 0.0
-        )
-        term = pressure / state.densities**2
+        pressure = firmness * np.maximum(state.squeeze - 1.0, 0.0)
+        term = pressure / state.crowding**2
         strength = term[pairs.first] + term[pairs.second]
         slope = self.kernel.evaluate(pairs.distance)
-        return (-state.mass * strength * slope)[:, None] * pairs.direction
+        return (-strength * slope)[:, None] * pairs.direction
 
 
 class Viscosity(PairForce):
     """Evens out velocity differences between neighbours."""
 
-    def __init__(self, radius: float, coefficient: float):
+    def __init__(self, radius: float):
         self.kernel = ViscosityLaplacianKernel(radius)
-        self.coefficient = float(coefficient)
 
-    def pair_acceleration(self, state, pairs):
+    def pair_force(self, state, pairs):
         difference = state.velocities[pairs.second] - state.velocities[pairs.first]
-        product = state.densities[pairs.first] * state.densities[pairs.second]
+        product = state.crowding[pairs.first] * state.crowding[pairs.second]
         weight = self.kernel.evaluate(pairs.distance) / product
-        return (self.coefficient * state.mass * weight)[:, None] * difference
+        weight = weight * pair_mean(state.liquids.viscosity, state, pairs)
+        return weight[:, None] * difference
 
 
 class SurfaceTension(PairForce):
     """Cohesion between particles, which pulls the fluid into droplets."""
 
-    def __init__(self, radius: float, coefficient: float):
+    def __init__(self, radius: float):
         self.kernel = CohesionKernel(radius)
-        self.coefficient = float(coefficient)
 
-    def pair_acceleration(self, state, pairs):
+    def pair_force(self, state, pairs):
         weight = self.kernel.evaluate(pairs.distance)
-        return (-self.coefficient * state.mass * weight)[:, None] * pairs.direction
+        weight = weight * pair_mean(state.liquids.surface_tension, state, pairs)
+        masses = state.masses
+        weight = weight * masses[pairs.first] * masses[pairs.second]
+        return -weight[:, None] * pairs.direction

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from functools import lru_cache
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import numpy as np
 
@@ -14,6 +14,7 @@ class Surface(NamedTuple):
     points: np.ndarray  # (n, 3)
     quads: np.ndarray  # (m, 4), wound to face outwards
     normals: np.ndarray  # (n, 3), unit length
+    tints: Optional[np.ndarray] = None  # (n,), if the particles have any
 
 
 @lru_cache(maxsize=1)
@@ -30,8 +31,13 @@ class Surfacer(ABC):
     """Builds a surface around particles that are ``spacing`` apart."""
 
     @abstractmethod
-    def build(self, centres: np.ndarray, spacing: float) -> Surface:
-        """The surface; it has no points if there is nothing to wrap."""
+    def build(
+        self, centres: np.ndarray, spacing: float, tints: np.ndarray = None
+    ) -> Surface:
+        """The surface; it has no points if there is nothing to wrap.
+
+        Each point gets the average of the ``tints`` of the particles near it.
+        """
 
 
 class _Bricks:
@@ -118,23 +124,25 @@ class SurfaceNets(Surfacer):
         self.smoothing = smoothing
         self.splatter = splatter or best_splatter()
 
-    def build(self, centres, spacing):
+    def build(self, centres, spacing, tints=None):
         centres = np.asarray(centres, dtype=float)
         cell = spacing / self.detail
         if len(centres):
             away = np.abs(centres - np.median(centres, axis=0)).max(axis=1)
-            centres = centres[away < 0.5 * self.MAX_WIDTH * cell]
+            near = away < 0.5 * self.MAX_WIDTH * cell
+            centres = centres[near]
+            tints = None if tints is None else np.asarray(tints, dtype=float)[near]
         if not len(centres):
             return Surface(np.empty((0, 3)), np.empty((0, 4), int), np.empty((0, 3)))
         reach = self.REACH * self.detail
         border = reach + 2.0
         origin = centres.min(axis=0) - border * cell
         bricks = _Bricks.fitting((centres - origin) / cell, reach)
-        points, quads = self._extract(bricks, self._weights(bricks))
+        points, quads, tints = self._extract(bricks, self._weights(bricks), tints)
         for _ in range(self.smoothing):
             points = self._relax(points, quads)
         points = points * cell + origin
-        return Surface(points, quads, self._normals(points, quads))
+        return Surface(points, quads, self._normals(points, quads), tints)
 
     def _weights(self, bricks):
         """Crowded particles count for less. Otherwise the surface of a large
@@ -153,16 +161,24 @@ class SurfaceNets(Surfacer):
             crowding[particles[own]] = field[index]
         return 1.0 / np.maximum(crowding, 1.0)
 
-    def _extract(self, bricks, weights):
-        points, codes, quads, missing = [], [], [], []
+    def _extract(self, bricks, weights, tints):
+        points, codes, quads, missing, averages = [], [], [], [], []
         vertices = faces = 0
         for corners, starts, particles, local in bricks.batches():
             field = self.splatter.splat(
                 starts, local, weights[particles], bricks.reach, bricks.size + 1
             )
-            field -= self.THRESHOLD
-            inside = field > 0.0
-            cells, positions = self._vertices(field, inside)
+            inside = field > self.THRESHOLD
+            cells, positions = self._vertices(field - self.THRESHOLD, inside)
+            if tints is not None:
+                tinted = self.splatter.splat(
+                    starts,
+                    local,
+                    weights[particles] * tints[particles],
+                    bricks.reach,
+                    bricks.size + 1,
+                )
+                averages.append(self._corners(tinted, cells) / self._corners(field, cells))
             ids = np.full((len(field),) + (bricks.size,) * 3, -1, dtype=np.int64)
             ids[tuple(cells.T)] = np.arange(len(cells)) + vertices
             corner = corners[cells[:, 0]]
@@ -183,7 +199,13 @@ class SurfaceNets(Surfacer):
         face, side, code = (np.concatenate(parts) for parts in zip(*missing))
         if len(code):
             quads[face, side] = order[np.searchsorted(codes, code, sorter=order)]
-        return points, quads
+        return points, quads, np.concatenate(averages) if averages else None
+
+    @staticmethod
+    def _corners(field, cells):
+        """Sum of the field at the eight corners of each cell."""
+        brick, x, y, z = cells.T
+        return sum(field[brick, x + i, y + j, z + k] for i, j, k in np.ndindex(2, 2, 2))
 
     @staticmethod
     def _vertices(field, inside):
