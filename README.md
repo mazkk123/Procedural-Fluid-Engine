@@ -157,3 +157,7 @@ without it:
 
 The report on the original algorithm is in `docs/report.pdf`. `docs/html`
 describes version 1.
+
+## Also in this repository
+
+[`doorstep/`](doorstep/README.md) is a separate web app for comparing homes to rent or buy. It shares no code with the fluid tool.
