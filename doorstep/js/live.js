@@ -45,10 +45,10 @@ const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.p
 export function amenities(h) {
   return cached(`amen:${h.lat.toFixed(4)},${h.lng.toFixed(4)}`, 30, async () => {
     const a = (m) => `(around:${m},${h.lat.toFixed(5)},${h.lng.toFixed(5)})`;
-    const q = `[out:json][timeout:20];(nwr${a(2500)}[railway~"^(station|tram_stop)$"];node${a(700)}[highway=bus_stop];nwr${a(2000)}[shop=supermarket];nwr${a(1500)}[leisure=park][name];nwr${a(2500)}[leisure=fitness_centre];nwr${a(2000)}[amenity=school][name];nwr${a(2000)}[amenity~"^(doctors|pharmacy)$"];nwr${a(900)}[amenity~"^(cafe|restaurant)$"][name];);out center tags 600;`;
+    const q = `[out:json][timeout:10];(nwr${a(2500)}[railway~"^(station|tram_stop)$"];node${a(700)}[highway=bus_stop];nwr${a(2000)}[shop=supermarket];nwr${a(1500)}[leisure=park][name];nwr${a(2500)}[leisure=fitness_centre];nwr${a(2000)}[amenity=school][name];nwr${a(2000)}[amenity~"^(doctors|pharmacy)$"];nwr${a(900)}[amenity~"^(cafe|restaurant)$"][name];);out center tags 600;`;
     let d, err;
-    for (const u of OVERPASS) { try { d = await getJson(u, { method: 'POST', body: new URLSearchParams({ data: q }), ms: 22000 }); if (d) break; } catch (e) { err = e; } }
-    if (!d) throw err || new Error('no data');
+    for (const u of OVERPASS) { try { d = await getJson(u, { method: 'POST', body: new URLSearchParams({ data: q }), ms: 12000 }); if (d) break; } catch (e) { err = e; } }
+    if (!d) return photonAmenities(h, err);
     const best = {};
     for (const e of d.elements) {
       const k = kind(e.tags || {}), p = { lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon }; if (!k || p.lat == null) continue;
@@ -57,6 +57,21 @@ export function amenities(h) {
     }
     return best;
   });
+}
+
+// The Overpass servers are often busy. Photon is a second OpenStreetMap service that finds the nearest of one kind at a time.
+const PHOTON = { station: ['railway:station', 'railway:tram_stop'], bus: ['highway:bus_stop'], supermarket: ['shop:supermarket'], park: ['leisure:park'], gym: ['leisure:fitness_centre'], school: ['amenity:school'], health: ['amenity:doctors', 'amenity:pharmacy'], food: ['amenity:cafe', 'amenity:restaurant'] };
+async function photonAmenities(h, err) {
+  const best = {};
+  await Promise.allSettled(Object.entries(PHOTON).map(async ([k, tags]) => {
+    const q = new URLSearchParams({ lat: h.lat.toFixed(5), lon: h.lng.toFixed(5), radius: 2.5, limit: 5 }); tags.forEach((t) => q.append('osm_tag', t));
+    for (const f of (await getJson('https://photon.komoot.io/reverse?' + q)).features || []) {
+      const p = { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] }, m = miles(h, p);
+      if (m < 1.6 && !(best[k]?.m <= m)) best[k] = { ...p, m, name: f.properties.name || '' };
+    }
+  }));
+  if (!Object.keys(best).length) throw err || new Error('no data');
+  return best;
 }
 
 /* ---- Sold prices: HM Land Registry Price Paid Data (England and Wales) ---- */

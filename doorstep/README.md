@@ -19,7 +19,7 @@ To run it locally: `python3 -m http.server` in this folder, then open `http://lo
 | Your homes | Added by you from a listing, poster or viewing |
 | Live listings | Links that open each site's own search. The sites have no public listings feed and restrict scraping, so the app cannot import listings or watch their prices. |
 | Postcodes and towns | postcodes.io |
-| Nearby places | OpenStreetMap (Overpass API) |
+| Nearby places | OpenStreetMap (Overpass API, or Photon when it is busy) |
 | Sold prices | HM Land Registry Price Paid Data, England and Wales |
 | Map and directions on each home | Google Maps, no key needed |
 | Price-pin map | OpenStreetMap, or Google Maps if you add a Maps JavaScript API key in More |
