@@ -39,9 +39,10 @@ roughly how high it will settle. Drag the fluid in it to move it. Below that, wo
 down the steps:
 
 1. **Drink**: a *Single liquid* that drops in as a block, an *Espresso* from a
-   portafilter, or a *Flat white*. A drink also sets the liquid, timing and look to
-   suit it, and has sliders for how full the cup is, the milk, the foam and how
-   quickly everything blends.
+   portafilter, a *Flat white*, or a *Macchiato*, for which the espresso is poured
+   through the milk. A drink also sets the liquid, timing and look to suit it, and has
+   sliders for how full the cup is, the milk, the foam, how quickly everything blends
+   and how long it keeps swirling.
 2. **Container**: add a machine and cup, or select any object and press *Fit to
    selected object*.
 3. **Fluid**: pick water, milk or coffee, then adjust the thickness and bounce.
@@ -69,6 +70,10 @@ Good to know:
   lowers it to keep playback usable, so set it back to 100 before rendering.
 - A flat white pours espresso first, then milk, then foam. Foam and crema are lighter
   than coffee, so they float. To stretch the pour, raise *Frames*.
+- Liquids blend where they are stirred up, such as where a stream hits the drink, and
+  hardly at all where they are still. Weight blends along with colour, so coffee does
+  not sink out of the milk again. *Swirl* keeps eddies going for longer. It also works
+  for a single liquid, where it starts at zero.
 - The portafilter and milk jug are made to fit the spouts and the cup. They are
   animated to take turns, and follow the settings until you remove them. That
   replaces changes you made to them by hand, except to their materials. They are
@@ -78,8 +83,8 @@ Good to know:
   coloured by the ramp `coffeeWorks_fluid_colour`, so it works in any renderer and can
   drive other textures too. *Separate* gives every liquid its own mesh and material,
   to replace with the materials of your renderer.
-- Thin streams break into drops on their way down. More particles keep them together
-  for longer.
+- A stream gets thinner as it falls, like a real one. If its surface looks uneven, use
+  more particles or raise *Smoothing* under Look.
 - The surface is always built from all of the particles. Its number of vertices
   changes from frame to frame, so renderers cannot add motion blur to it.
 - *Clarity* (under Fluid) makes the surface see-through. For realistic refraction,
@@ -112,8 +117,10 @@ no more per step than compact ones. It chooses by itself on every step.
 The surface is likewise built only where there is fluid, so its detail does not drop
 as a spill widens. Spray is slower to wrap than a pool, and makes a heavier mesh.
 
-A drink takes longer, as it has more frames and covers more time in each: a flat
-white took about 35 s with 5,000 particles and 3 minutes with 25,000.
+A drink takes longer, as it has more frames and covers more time in each. A flat white
+took about 1 minute with 5,000 particles. Measured on a full cup, each frame takes about
+2 s with 25,000, 10 s with 100,000 and 6 minutes with 1,000,000. At that size the 300
+frames take about a day, so check the pour with fewer particles first.
 
 Splashes are finer and livelier at higher qualities, so check the timing with
 *Medium* rather than *Draft* if they matter.
@@ -128,14 +135,14 @@ emitters, containers, particle shapes and light setups then appear in the panel 
 | --- | --- | --- |
 | `Kernel` | `core/kernels.py` | poly6, spiky, viscosity, cohesion |
 | `NeighbourSearch` | `core/neighbours.py` | grid, brute force (for tests) |
-| `BodyForce`, `PairForce` | `core/forces.py` | gravity, buoyancy, pressure, viscosity, surface tension |
+| `BodyForce`, `PairForce`, `SpinForce` | `core/forces.py` | gravity, buoyancy; pressure, viscosity, damping, surface tension; vorticity |
 | `Emitter`, `Distribution` | `core/emitters.py` | cylinder, box; uniform, random |
 | `Collider` | `core/colliders.py` | cup, box, floor |
 | `FluidSolver` | `core/solver.py` | SPH, and the compiled version in `core/turbo.py` |
 | `Representation` | `representations.py` | particles, surface |
 | `Surfacer`, `Splatter` | `core/surfacing.py`, `core/splatting.py` | surface nets; NumPy and compiled |
 | `LightRig` | `lighting.py` | studio, sunlight, spotlight |
-| `Recipe` | `recipes.py` | single liquid, espresso, flat white |
+| `Recipe` | `recipes.py` | single liquid, espresso, flat white, macchiato |
 | `Tool` | `models.py` | portafilter, milk jug |
 | `Inflow` | `core/inflows.py` | block, spouts |
 | `CellLayout` | `core/cells.py` | dense grid, hash grid, automatic |

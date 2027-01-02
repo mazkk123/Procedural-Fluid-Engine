@@ -10,12 +10,17 @@ from .colliders import Collider
 from .forces import (
     BodyForce,
     Buoyancy,
+    Damping,
     Gravity,
     PairForce,
     ParticleState,
     Pressure,
+    SpinForce,
     SurfaceTension,
     Viscosity,
+    Vorticity,
+    measure_shear,
+    measure_spin,
 )
 from .inflows import Inflow
 from .kernels import Poly6Kernel
@@ -35,6 +40,12 @@ class FluidSolver(ABC):
     """
 
     VELOCITY_SMOOTHING = 0.1
+    # Liquids blend at this share of the full rate while they are still, and at
+    # the full rate where their turbulence is at STIRRED per second.
+    CALM_BLENDING = 0.02
+    STIRRED = 4.0
+    # Seconds in which turbulence drops to about a third.
+    CHURNING_TIME = 1.0
 
     def __init__(
         self,
@@ -46,8 +57,10 @@ class FluidSolver(ABC):
         collider: Collider,
         bounciness: float = 0.0,
         blending: float = 0.0,
+        swirl: float = 0.0,
     ):
-        """``blending`` is how fast tints even out, as a rate per second."""
+        """``blending`` is how fast liquids mix where they are stirred, as a rate
+        per second. ``swirl`` is the strength of the vorticity confinement."""
         if frame_duration <= 0.0:
             raise ValueError("The time per frame must be greater than zero.")
         self.liquids = LiquidTable(liquids)
@@ -59,6 +72,7 @@ class FluidSolver(ABC):
         self.collider = collider
         self.bounciness = float(bounciness)
         self.blending = float(blending)
+        self.swirl = float(swirl)
         self.time = 0.0
         self.inflows: List[Inflow] = []
         self.rows = np.empty(0, dtype=np.int64)  # place of each in the cache
@@ -66,6 +80,10 @@ class FluidSolver(ABC):
         self.velocities = np.empty((0, 3))
         self.kinds = np.empty(0, dtype=np.int64)
         self.tints = np.empty(0)
+        self.densities = np.empty(0)
+        # Eddies that are too small to see, but do most of the mixing. They form
+        # where a stream hits the drink, and the liquid takes them along.
+        self.turbulence = np.empty(0)
 
     def pour(self, inflows: Sequence[Inflow]) -> None:
         """Take particles from these from now on, whenever they are due."""
@@ -92,6 +110,9 @@ class FluidSolver(ABC):
         self.velocities = np.concatenate([self.velocities, velocities])
         self.kinds = np.append(self.kinds, np.full(count, kind, dtype=np.int64))
         self.tints = np.append(self.tints, np.full(count, self.liquids.tint[kind]))
+        density = np.full(count, self.liquids.density[kind])
+        self.densities = np.append(self.densities, density)
+        self.turbulence = np.append(self.turbulence, np.zeros(count))
 
     def advance(self) -> Iterator[float]:
         """Simulate one frame, yielding the completed fraction of it."""
@@ -137,14 +158,17 @@ class FluidSolver(ABC):
         sound_speed = self.liquids.sound_speed.max()
         step = 0.4 * self.radius / (sound_speed + np.sqrt(squared.max()))
         # The worst case is a light liquid that is dragged along by a thick one.
-        diffusion = self.liquids.viscosity.max() / self.liquids.density.min()
+        friction = self.liquids.viscosity + self.liquids.damping
+        diffusion = friction.max() / self.liquids.density.min()
         if diffusion:
             step = min(step, 0.1 * self.radius**2 / diffusion)
         return step
 
-    def _blend(self, step: float) -> float:
-        """Share of a difference in tint that is evened out during a step."""
-        return 1.0 - np.exp(-self.blending * step)
+    def _churn(self, shear: np.ndarray, step: float) -> np.ndarray:
+        """Update the turbulence. Returns the blending rate of each particle."""
+        fading = self.turbulence * np.exp(-step / self.CHURNING_TIME)
+        self.turbulence = np.maximum(fading, shear)
+        return self.blending * (self.CALM_BLENDING + self.turbulence / self.STIRRED)
 
 
 class SPHSolver(FluidSolver):
@@ -155,6 +179,7 @@ class SPHSolver(FluidSolver):
         *arguments,
         body_forces: Sequence[BodyForce] = None,
         pair_forces: Sequence[PairForce] = None,
+        spin_forces: Sequence[SpinForce] = None,
         search: NeighbourSearch = None,
         **options
     ):
@@ -166,8 +191,12 @@ class SPHSolver(FluidSolver):
         self.pair_forces = pair_forces or [
             Pressure(self.radius),
             Viscosity(self.radius),
+            Damping(self.radius),
             SurfaceTension(self.radius),
         ]
+        self.spin_forces = spin_forces or []
+        if spin_forces is None and self.swirl:
+            self.spin_forces.append(Vorticity(self.radius, self.swirl))
         self.search = search or GridSearch(self.radius)
         self.kernel = Poly6Kernel(self.radius)
 
@@ -186,12 +215,19 @@ class SPHSolver(FluidSolver):
             self.volume,
             self.kinds,
             self.liquids,
+            self.densities,
         )
         acceleration = np.zeros_like(self.positions)
         if len(pairs):
             total = sum(force.pair_force(state, pairs) for force in self.pair_forces)
             self._scatter(acceleration, pairs, total)
             acceleration /= state.masses[:, None]
+            if self.blending:
+                shear = measure_shear(state, pairs, self.radius)
+            if self.spin_forces:
+                spin = measure_spin(state, pairs, self.radius)
+            for force in self.spin_forces:
+                acceleration += force.acceleration(state, pairs, spin)
         for force in self.body_forces:
             acceleration += force.acceleration(state)
         self.velocities += step * acceleration
@@ -207,11 +243,16 @@ class SPHSolver(FluidSolver):
             self._scatter(movement, pairs, blend[:, None] * difference)
             if self.blending:
                 each = self.liquids.mobility[self.kinds]
-                share = share * self._blend(step) * np.minimum(each[first], each[second])
-                change = share * (self.tints[second] - self.tints[first])
-                count = len(self.tints)
-                self.tints += np.bincount(first, change, count)
-                self.tints -= np.bincount(second, change, count)
+                rates = self._churn(shear, step)
+                rate = 0.5 * (rates[first] + rates[second])
+                rate *= np.minimum(each[first], each[second])
+                share = share * (1.0 - np.exp(-rate * step))
+                # Weight mixes along with colour, or coffee would sink out of the
+                # milk again. What one particle gains, the other loses.
+                for values in (self.tints, self.densities, self.turbulence):
+                    change = share * (values[second] - values[first])
+                    values += np.bincount(first, change, len(values))
+                    values -= np.bincount(second, change, len(values))
         self.positions += step * movement
 
         self.collider.collide(

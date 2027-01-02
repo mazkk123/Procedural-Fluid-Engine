@@ -26,7 +26,7 @@ def placed(model, frame):
 
 def test_tool_is_abstract():
     with pytest.raises(TypeError, match="abstract"):
-        Tool(drink(), None, True)
+        Tool(drink(), None, True, True)
 
 
 def test_every_recipe_has_its_tools():
@@ -35,6 +35,7 @@ def test_every_recipe_has_its_tools():
         "Single liquid": [],
         "Espresso": ["Portafilter"],
         "Flat white": ["Portafilter", "Milk jug"],
+        "Macchiato": ["Milk jug", "Portafilter"],
     }
 
 
@@ -55,7 +56,7 @@ def test_meshes_are_closed_and_face_outwards():
             assert all((b, a) in edges for a, b in edges), part.name
 
 
-@pytest.mark.parametrize("name", ["Espresso", "Flat white"])
+@pytest.mark.parametrize("name", ["Espresso", "Flat white", "Macchiato"])
 @pytest.mark.parametrize("options", [
     {}, {"start_frame": 101, "frame_count": 500}, {"emitter_center": (0.5, 5.0, 0.2)},
     {"container_radius": 2.0, "container_top_radius": 2.5, "container_height": 3.0},
@@ -77,11 +78,12 @@ def test_liquid_leaves_from_the_models(name, options):
             assert poses[-1] <= last
 
 
-def test_nothing_touches_the_cup_the_machine_or_each_other():
+@pytest.mark.parametrize("name", ["Flat white", "Macchiato"])
+def test_nothing_touches_the_cup_the_machine_or_each_other(name):
     """Measured against the two models that come with the tool."""
-    portafilter, jug = make_models(drink())
+    models = make_models(drink(name))
     for frame in range(1, 301, 3):
-        sets = [placed(model, frame) for model in (portafilter, jug)]
+        sets = [placed(model, frame) for model in models]
         for points in sets:
             x, y, z = (points - (0.367, 0.0, 0.347)).T
             inside_cup = (y < 3.58) & (np.hypot(x, z) < np.interp(y, [0, 3.58], [1.1, 1.55]))

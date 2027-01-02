@@ -151,6 +151,21 @@ class FlatWhiteGlyph(Glyph):
         painter.drawEllipse(Point(0.5, 0.42), 0.2, 0.07)
 
 
+class MacchiatoGlyph(Glyph):
+    """Coffee that runs into milk and leaves a dark layer in it."""
+
+    def _draw(self, painter):
+        draw_filled_cup(painter, 0.45, (0.97, 0.93, 0.87))
+        painter.save()
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor.fromRgbF(0.5, 0.3, 0.1))
+        band = [(0.18, 0.55), (0.82, 0.55), (0.78, 0.7), (0.22, 0.7)]
+        painter.drawPolygon(QtGui.QPolygonF([Point(*p) for p in band]))
+        painter.restore()
+        for x in (0.4, 0.6):
+            painter.drawLine(Point(x, 0.0), Point(x, 0.45))
+
+
 def draw_filled_cup(painter, level: float, colour) -> None:
     """A cup that is filled up to ``level``, where 0.9 is its floor."""
     lean = 0.17 * (0.9 - level) / 0.6

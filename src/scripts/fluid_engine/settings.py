@@ -20,6 +20,7 @@ class SimulationSettings:
     milk_share: float = 0.67
     foam_share: float = 0.15
     blending: float = 0.5
+    swirl: float = 0.0
 
     # Container. The centre is the middle of the container's floor.
     container_type: str = "Cup"

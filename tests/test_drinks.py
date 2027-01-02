@@ -11,7 +11,7 @@ from fluid_engine.session import FluidSession
 from fluid_engine.settings import SimulationSettings
 from fluid_engine.simulation import make_solver, summarise
 
-DRINKS = ["Espresso", "Flat white"]
+DRINKS = ["Espresso", "Flat white", "Macchiato"]
 
 
 def drink(name, **options):
@@ -101,6 +101,7 @@ def test_light_liquid_floats_on_a_heavy_one(light):
     solver.inflows, solver.rows = [], np.empty(0, int)
     solver.positions = solver.velocities = np.empty((0, 3))
     solver.kinds, solver.tints = np.empty(0, int), np.empty(0)
+    solver.densities = solver.turbulence = np.empty(0)
     solver.add(block[foam], (0, 0, 0), 2)
     solver.add(block[~foam], (0, 0, 0), 0)
     for _ in range(50):

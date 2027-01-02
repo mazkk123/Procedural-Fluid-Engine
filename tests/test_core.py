@@ -105,6 +105,7 @@ def test_pair_force_directions():
         volume=1.0,
         kinds=np.array([0, 0]),
         liquids=LiquidTable([Liquid(1000.0, 10.0, 1.0, 1.0)]),
+        densities=np.array([1000.0, 1000.0]),
     )
     pairs = BruteForceSearch(1.0).find(state.positions)
     assert (pairs.first[0], pairs.second[0]) == (0, 1)

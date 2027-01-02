@@ -23,6 +23,7 @@ SOUND_SPEED_SQUARED_PER_STIFFNESS = 800.0
 VISCOSITY_PER_UNIT = 30.0
 # Numerical viscosity that stops impacts from launching stray particles.
 ARTIFICIAL_VISCOSITY = 0.02
+DAMPING_SHARE = 2.0
 # Impacts are just as violent when the fluid is soft, so damping never drops
 # below what a fluid with this sound speed would get.
 MIN_DAMPING_SPEED = 45.0
@@ -32,6 +33,8 @@ DAMPING_REFERENCE_COUNT = 5000
 # Rate per second at which liquids blend, with the slider at its end. This is for
 # the count above, as exchanges between smaller particles reach less far.
 BLENDING_PER_UNIT = 40.0
+# Strength of the vorticity confinement, with the slider at its end.
+SWIRL_PER_UNIT = 1.0
 
 
 @lru_cache(maxsize=1)
@@ -61,7 +64,10 @@ def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
     reach = spacing / recipe.spacing(DAMPING_REFERENCE_COUNT)
     several = len(recipe.ingredients()) > 1
     solver = solver_type(
-        [make_liquid(item, damping_radius) for item in recipe.ingredients()],
+        [
+            make_liquid(item, damping_radius, settings.swirl)
+            for item in recipe.ingredients()
+        ],
         spacing=spacing,
         radius=radius,
         frame_duration=settings.time_step,
@@ -69,6 +75,7 @@ def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
         collider=make_collider(settings),
         bounciness=settings.bounciness,
         blending=settings.blending * BLENDING_PER_UNIT / reach**2 if several else 0.0,
+        swirl=settings.swirl * SWIRL_PER_UNIT,
     )
     solver.pour(recipe.inflows())
     if len(solver.positions) == settings.particle_count:
@@ -79,15 +86,21 @@ def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
     return solver
 
 
-def make_liquid(ingredient: Ingredient, damping_radius: float) -> Liquid:
+def make_liquid(
+    ingredient: Ingredient, damping_radius: float, swirl: float = 0.0
+) -> Liquid:
+    """More ``swirl`` takes away the numerical friction that wears eddies out."""
     preset = ingredient.preset
     sound_speed = (preset.stiffness * SOUND_SPEED_SQUARED_PER_STIFFNESS) ** 0.5
     damping = ARTIFICIAL_VISCOSITY * max(sound_speed, MIN_DAMPING_SPEED)
+    damping *= damping_radius * preset.density
     return Liquid(
         density=preset.density,
         sound_speed=sound_speed,
         viscosity=preset.viscosity * VISCOSITY_PER_UNIT
-        + damping * damping_radius * preset.density,
+        + (1.0 - swirl) * damping,
+        # Only part of any motion is along the line between two particles.
+        damping=DAMPING_SHARE * swirl * damping,
         surface_tension=preset.surface_tension,
         buoyancy=preset.buoyancy,
         tint=ingredient.tint,

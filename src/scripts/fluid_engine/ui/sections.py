@@ -7,7 +7,7 @@ from typing import Callable, Dict, List, NamedTuple, Union
 from ..core.colliders import COLLIDERS
 from ..core.emitters import DISTRIBUTIONS, EMITTERS
 from ..lighting import LIGHT_RIGS
-from ..recipes import RECIPES, is_drink, make_recipe
+from ..recipes import RECIPES, has_milk, is_drink, make_recipe
 from ..representations import REPRESENTATIONS
 from ..scene.assets import Asset, assets_of_kind
 from ..settings import (
@@ -39,6 +39,7 @@ from .glyphs import (
     FlatWhiteGlyph,
     FloorGlyph,
     LayersGlyph,
+    MacchiatoGlyph,
     SpotGlyph,
     StirredGlyph,
     StudioGlyph,
@@ -212,6 +213,7 @@ class RecipeSection(Section):
                     "Single liquid": DropGlyph(),
                     "Espresso": EspressoGlyph(),
                     "Flat white": FlatWhiteGlyph(),
+                    "Macchiato": MacchiatoGlyph(),
                 },
             ),
         )
@@ -259,8 +261,20 @@ class RecipeSection(Section):
                 0.0,
                 1.0,
                 2,
-                "How quickly the liquids take on each other's colour.",
+                "How quickly the liquids mix where they swirl around each other.\n"
+                "Where the drink is still, they stay in layers.",
                 ends=("Layered", "Stirred"),
+            ),
+        )
+        self.add(
+            "swirl",
+            NumberField(
+                "Swirl",
+                0.0,
+                1.0,
+                2,
+                "Keeps eddies spinning for longer, which stirs the cup.",
+                ends=("Calm", "Lively"),
             ),
         )
 
@@ -274,7 +288,7 @@ class RecipeSection(Section):
         self.set_relevant(self.fill, poured)
         self.set_relevant(self.blending, poured)
         for field in self.milk:
-            self.set_relevant(field, name == "Flat white")
+            self.set_relevant(field, has_milk(name))
 
     def describe(self):
         return self.recipe.get()
