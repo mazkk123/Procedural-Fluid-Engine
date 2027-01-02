@@ -45,7 +45,8 @@ down the steps:
 2. **Container**: add a machine and cup, or select any object and press *Fit to
    selected object*.
 3. **Fluid**: pick water, milk or coffee, then adjust the thickness and bounce.
-4. **Starting shape**: the block of fluid at the first frame.
+4. **Starting shape**: the block of fluid at the first frame. For a drink this step is
+   called **Spouts**, and *Add portafilter and jug* adds models to pour from.
 5. **Detail**: pick a quality. Start with *Draft*.
 6. **Timing**: length and speed.
 7. **Look**: show the result as separate *Particles* or as one liquid *Surface*.
@@ -68,6 +69,10 @@ Good to know:
   lowers it to keep playback usable, so set it back to 100 before rendering.
 - A flat white pours espresso first, then milk, then foam. Foam and crema are lighter
   than coffee, so they float. To stretch the pour, raise *Frames*.
+- The portafilter and milk jug are made to fit the spouts and the cup. They are
+  animated to take turns, and follow the settings until you remove them. That
+  replaces changes you made to them by hand, except to their materials. They are
+  empty inside, and sized to fit between the cup and the coffee machine.
 - *Materials* (under Look) is for drinks. *Blended* is one mesh, whose colour follows
   the mix of coffee and milk. That mix is stored as the U texture coordinate and
   coloured by the ramp `coffeeWorks_fluid_colour`, so it works in any renderer and can
@@ -131,6 +136,7 @@ emitters, containers, particle shapes and light setups then appear in the panel 
 | `Surfacer`, `Splatter` | `core/surfacing.py`, `core/splatting.py` | surface nets; NumPy and compiled |
 | `LightRig` | `lighting.py` | studio, sunlight, spotlight |
 | `Recipe` | `recipes.py` | single liquid, espresso, flat white |
+| `Tool` | `models.py` | portafilter, milk jug |
 | `Inflow` | `core/inflows.py` | block, spouts |
 | `CellLayout` | `core/cells.py` | dense grid, hash grid, automatic |
 | `ParticleShape` | `shapes.py` | octahedron, icosahedron, icosphere |

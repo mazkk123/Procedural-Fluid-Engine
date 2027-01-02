@@ -1,6 +1,0 @@
-{
-  "name": "doorstep",
-  "private": true,
-  "type": "module",
-  "scripts": { "test": "node --test tests/logic.test.mjs" }
-}
