@@ -6,6 +6,7 @@ import time
 from .. import dependencies
 from ..core.surfacing import best_splatter
 from ..lighting import make_lights
+from ..models import make_models
 from ..recipes import RECIPES, is_drink
 from ..scene.assets import Asset
 from ..session import FluidSession
@@ -42,17 +43,47 @@ def rough_duration(seconds: float) -> str:
     return "about {:.1f} hours".format(seconds / 3600.0)
 
 
+class Follower:
+    """Keeps something in the scene in step, but only once the user has added it."""
+
+    def __init__(self, make, create, exists):
+        self._make, self._create, self._exists = make, create, exists
+        self._current = None
+
+    def add(self, settings: SimulationSettings) -> list:
+        self._current = self._make(settings)
+        self._create(self._current)
+        return self._current
+
+    def update(self, settings: SimulationSettings) -> None:
+        if self._current is None:
+            return
+        items = self._make(settings)
+        if items == self._current:
+            return  # Leave any changes that were made by hand.
+        if self._exists():
+            self.add(settings)
+        else:
+            self.forget()  # Deleted by hand, so leave it at that.
+
+    def forget(self) -> None:
+        self._current = None
+
+
 class FluidPanel:
     """Lays out the sections and runs the simulation from a timer."""
 
     def __init__(self, session: FluidSession):
         self.session = session
-        self._created_lights = None
-        self.scene = session.scene
+        self.scene = scene = session.scene
+        self.lights = Follower(make_lights, scene.create_lights, scene.has_lights)
+        self.models = Follower(make_models, scene.create_models, scene.has_models)
         self.settings = SimulationSettings()
 
         self.container = ContainerSection(2, self._load_asset, self._fit_selection)
-        self.emitter = EmitterSection(4, self._centre_emitter)
+        self.emitter = EmitterSection(
+            4, self._centre_emitter, self._create_models, self._remove_models
+        )
         self.look = LookSection(7, self._copy_mesh)
         self.sections = [
             RecipeSection(1, self._recipe_chosen),
@@ -173,7 +204,8 @@ class FluidPanel:
 
     def _update_scene(self) -> None:
         self._attempt(self.scene.update_look, self.settings)
-        self._attempt(self._update_lights)
+        self._attempt(self.lights.update, self.settings)
+        self._attempt(self.models.update, self.settings)
         if self.guides.isChecked():
             self._attempt(self._update_guides)
 
@@ -315,31 +347,32 @@ class FluidPanel:
 
     def _create_lights(self) -> None:
         def create():
-            lights = make_lights(self.settings)
-            self.scene.create_lights(lights)
-            self._created_lights = lights
-            self.status.setText("Created {} lights.".format(len(lights)))
+            count = len(self.lights.add(self.settings))
+            self.status.setText("Created {} lights.".format(count))
 
         self._attempt(create)
-
-    def _update_lights(self) -> None:
-        """Keep the lights in step, but only once the user has created them."""
-        if self._created_lights is None:
-            return
-        lights = make_lights(self.settings)
-        if lights == self._created_lights:
-            return
-        if self.scene.has_lights():
-            self.scene.create_lights(lights)
-            self._created_lights = lights
-        else:
-            self._created_lights = None  # Deleted by hand, so leave it at that.
 
     def _remove_lights(self) -> None:
         def remove():
             found = self.scene.delete_lights()
-            self._created_lights = None
+            self.lights.forget()
             self.status.setText("Lights removed." if found else "There are no lights.")
+
+        self._attempt(remove)
+
+    def _create_models(self) -> None:
+        def create():
+            models = self.models.add(self.settings)
+            words = " and ".join(model.name.lower() for model in models)
+            self.status.setText("Added the {}.".format(words))
+
+        self._attempt(create)
+
+    def _remove_models(self) -> None:
+        def remove():
+            found = self.scene.delete_models()
+            self.models.forget()
+            self.status.setText("Models removed." if found else "There are no models.")
 
         self._attempt(remove)
 

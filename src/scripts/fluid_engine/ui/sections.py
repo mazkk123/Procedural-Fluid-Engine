@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, NamedTuple, Union
 
 from ..core.colliders import COLLIDERS
 from ..core.emitters import DISTRIBUTIONS, EMITTERS
 from ..lighting import LIGHT_RIGS
-from ..recipes import RECIPES, is_drink
+from ..recipes import RECIPES, is_drink, make_recipe
 from ..representations import REPRESENTATIONS
 from ..scene.assets import Asset, assets_of_kind
 from ..settings import (
@@ -48,6 +48,12 @@ from .glyphs import (
 )
 from .qt import QtCore, QtGui, QtWidgets
 from .widgets import StepHeader
+
+
+class ButtonRow(NamedTuple):
+    """A button in a form, which can be hidden just like a field."""
+
+    widget: QtWidgets.QPushButton
 
 
 class Section(ABC):
@@ -138,13 +144,14 @@ class Section(ABC):
         field.on_change = on_change
         return field
 
-    def add_button(self, text: str, tip: str, action: Callable[[], None]) -> None:
+    def add_button(self, text: str, tip: str, action: Callable[[], None]) -> ButtonRow:
         button = QtWidgets.QPushButton(text)
         button.setToolTip(tip)
         button.clicked.connect(lambda *_: action())
         self.form.addRow("", button)
+        return ButtonRow(button)
 
-    def set_relevant(self, field: Field, relevant: bool) -> None:
+    def set_relevant(self, field: Union[Field, ButtonRow], relevant: bool) -> None:
         """Hide a field completely while it has no effect."""
         if field.widget in self._irrelevant:
             self._irrelevant.remove(field.widget)
@@ -170,14 +177,15 @@ class Section(ABC):
         for row in range(self.form.rowCount()):
             label = self.form.itemAt(row, QtWidgets.QFormLayout.LabelRole)
             item = self.form.itemAt(row, QtWidgets.QFormLayout.FieldRole)
-            if label is None or item is None:
+            widget = item.widget() if item else None
+            if widget in (None, self.more):
                 continue
-            widget = item.widget()
             shown = widget not in self._irrelevant and (
                 self.more.isChecked() or widget not in self._advanced
             )
             widget.setVisible(shown)
-            label.widget().setVisible(shown)
+            if label:
+                label.widget().setVisible(shown)
 
 
 class RecipeSection(Section):
@@ -508,8 +516,15 @@ class EmitterSection(Section):
 
     _poured = False
 
-    def __init__(self, number: int, centre_over_container: Callable[[], None]):
+    def __init__(
+        self,
+        number: int,
+        centre_over_container: Callable[[], None],
+        create_models: Callable[[], None],
+        remove_models: Callable[[], None],
+    ):
         self._centre = centre_over_container
+        self._create_models, self._remove_models = create_models, remove_models
         super().__init__(number)
 
     def _build(self):
@@ -552,6 +567,16 @@ class EmitterSection(Section):
             "narrower if it is too wide to fall in.",
             self._centre,
         )
+        self.models = [
+            self.add_button(
+                "Add portafilter and jug",
+                "Add models of what the drink is poured from. They fit the spouts\n"
+                "and the cup, take turns as it is poured, and follow any changes\n"
+                "to the settings.",
+                self._create_models,
+            ),
+            self.add_button("Remove models", "Remove only these.", self._remove_models),
+        ]
         self.add(
             "distribution",
             ChoiceField(
@@ -579,6 +604,10 @@ class EmitterSection(Section):
         for name, field in self.fields.items():
             if name != "emitter_center":
                 self.set_relevant(field, not self._poured)
+        for button in self.models:
+            self.set_relevant(button, self._poured)
+        names = [use.tool.split()[-1].lower() for use in make_recipe(settings).tools()]
+        self.models[0].widget.setText("Add " + " and ".join(names))
         # It is all there is to set for spouts, so it should not be tucked away.
         centre = self.fields["emitter_center"].widget
         self._advanced = [widget for widget in self._advanced if widget is not centre]
