@@ -312,3 +312,34 @@ def test_node_writes_the_tint_as_u(node, tmp_path):
         np.testing.assert_allclose(only_last.points.mean(axis=0), (6, 7, 8), atol=0.02)
         np.testing.assert_allclose(only_last.u, 0.998)
         assert not hasattr(compute(kind, 2, 1), "points")
+
+
+def test_models(cmds, maya_scene):
+    from fluid_engine.models import make_models
+
+    settings = SimulationSettings(recipe="Flat white", time_step=0.025)
+    settings.frame_count, settings.cup_fill = 300, 0.6
+    models = make_models(settings)
+    cmds.selected = ["mine"]
+    maya_scene.create_models(models)
+    jug, porta = "coffeeWorks_milk_jug", "coffeeWorks_portafilter"
+    assert cmds.parents[jug] == cmds.parents[porta] == "coffeeWorks_models"
+    assert set(cmds.meshes) == {
+        "{}_{}".format(name, part.name)
+        for name, model in zip((porta, jug), models)
+        for part in model.parts
+    }
+    tilts = cmds.keys[jug + ".rotateX"]
+    assert len(tilts) == 6 and min(tilts.values()) == -models[1].poses[3].tilt
+    assert cmds.selected == ["mine"] and cmds.undo is True
+
+    # Changes to the materials survive a change of the settings.
+    steel = "coffeeWorks_models_steel_material"
+    cmds.setAttr(steel + ".color", 1, 0, 0)
+    settings.recipe = "Espresso"
+    maya_scene.create_models(make_models(settings))
+    assert cmds.attrs[steel + ".color"] == (1, 0, 0)
+    assert jug not in cmds.nodes and not cmds.keys
+    assert cmds.attrs[porta + ".translateY"] == pytest.approx(4.5)
+    assert maya_scene.has_models() and maya_scene.delete_models()
+    assert cmds.nodes == {} and not maya_scene.delete_models()

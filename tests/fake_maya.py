@@ -16,6 +16,7 @@ class FakeCmds(types.ModuleType):
         super().__init__("maya.cmds")
         self.folder = str(folder)
         self.nodes, self.parents, self.attrs, self.links = {}, {}, {}, {}
+        self.keys, self.meshes = {}, {}
         self.members, self.selected, self.calls = {}, [], []
         self.undo, self.chunks, self.time = True, 0, 0
         self.controls, self.plugins = {}, set()
@@ -92,7 +93,8 @@ class FakeCmds(types.ModuleType):
         for child in [n for n, p in self.parents.items() if p == name]:
             self.delete(child)
         del self.nodes[name], self.parents[name]
-        for links in (self.links, self.attrs):
+        self.meshes.pop(name, None)
+        for links in (self.links, self.attrs, self.keys):
             for plug in [p for p in links if p.split(".")[0] == name]:
                 del links[plug]
 
@@ -101,6 +103,14 @@ class FakeCmds(types.ModuleType):
         if plug in self.links:
             raise RuntimeError("The attribute is locked or connected: " + plug)
         self.attrs[plug] = values if len(values) > 1 else values[0]
+
+    def setKeyframe(self, node, attribute, time, value, inTangentType,
+                    outTangentType):  # fmt: skip
+        self._need(node)
+        self.keys.setdefault("{}.{}".format(node, attribute), {})[time] = value
+
+    def polySoftEdge(self, name, angle, constructionHistory):
+        assert name in self.meshes
 
     def connectAttr(self, source, target):
         if not source.startswith("time1."):
@@ -202,10 +212,12 @@ class MTime(float):
 class MFnMesh:
     def create(self, points, counts, connects, u=None, v=None, parent=None):
         assert sum(counts) == len(connects) and max(connects) == len(points) - 1
+        parent.counts = list(counts)
         parent.points = np.array(points)
         parent.u = None if u is None else np.array(u)
         assert u is None or len(u) == len(v) == len(points)
-        parent.triangles = np.array(connects).reshape(-1, counts[0])
+        if len(set(counts)) == 1:
+            parent.triangles = np.array(connects).reshape(-1, counts[0])
 
     def assignUVs(self, counts, connects):
         assert sum(counts) == len(connects)
@@ -269,6 +281,15 @@ def install(monkeypatch, folder):
     api.MPointArray = api.MIntArray = api.MVectorArray = list
     api.MFloatArray = list
     api.MGlobal = types.SimpleNamespace(displayWarning=cmds.calls.append)
+
+    class MSelectionList:
+        def add(self, name):
+            self.name = name
+
+        def getDependNode(self, index):
+            return cmds.meshes.setdefault(self.name, MObject())
+
+    api.MSelectionList = MSelectionList
     maya, package = types.ModuleType("maya"), types.ModuleType("maya.api")
     maya.cmds, maya.api, package.OpenMaya = cmds, package, api
     modules = {

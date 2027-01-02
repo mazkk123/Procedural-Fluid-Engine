@@ -5,7 +5,9 @@ import os
 from contextlib import contextmanager
 
 from maya import cmds
+from maya.api import OpenMaya as om
 
+from ..models import FINISHES
 from ..recipes import (
     FROTHY,
     INGREDIENT_NAMES,
@@ -33,6 +35,7 @@ CLARITY_RAMP = "{}_clarity"
 PLACEMENT = "{}_placement"
 GUIDES = "coffeeWorks_guides"
 LIGHTS = "coffeeWorks_lights"
+MODELS = "coffeeWorks_models"
 ASSET_GROUP = "coffeeWorks_{}"
 RAMP_STOPS = 6
 
@@ -153,6 +156,27 @@ class MayaScene(SceneAdapter):
             found = self._delete_light_nodes()
             if found:
                 self._light_viewports(False)
+            return found
+
+    def create_models(self, models):
+        with undo_disabled():
+            selected = cmds.ls(selection=True, long=True)
+            # Keep the materials, as the user may have changed them.
+            delete_nodes(MODELS)
+            cmds.createNode("transform", name=MODELS, skipSelect=True)
+            for model in models:
+                self._add_model(model)
+            restore_selection(selected)
+
+    def has_models(self):
+        return cmds.objExists(MODELS)
+
+    def delete_models(self):
+        with undo_disabled():
+            names = ["{}_{}".format(MODELS, finish.lower()) for finish in FINISHES]
+            materials = [k.format(n) for n in names for k in (SHADING_GROUP, MATERIAL)]
+            found = delete_nodes(MODELS)
+            delete_nodes(*materials)
             return found
 
     def delete_fluid(self):
@@ -361,6 +385,62 @@ class MayaScene(SceneAdapter):
         cmds.setAttr(transform + ".translate", *light.position, type="double3")
         cmds.setAttr(transform + ".rotate", *light.rotation, type="double3")
         cmds.parent(transform, LIGHTS)
+
+    def _add_model(self, model):
+        name = "coffeeWorks_" + model.name.lower().replace(" ", "_")
+        group = cmds.createNode(
+            "transform", name=name, parent=MODELS, skipSelect=True
+        )
+        for part in model.parts:
+            mesh = self._add_part("{}_{}".format(group, part.name), group, part)
+            self._finish(mesh, part.finish)
+        for pose in model.poses:
+            values = dict(zip(("translateX", "translateY", "translateZ"), pose.position))
+            # Turning forward around X takes the top towards -Z.
+            values["rotateX"] = -pose.tilt
+            for attribute, value in values.items():
+                if len(model.poses) == 1:
+                    cmds.setAttr("{}.{}".format(group, attribute), value)
+                    continue
+                cmds.setKeyframe(
+                    group,
+                    attribute=attribute,
+                    time=pose.frame,
+                    value=value,
+                    inTangentType="auto",
+                    outTangentType="auto",
+                )
+
+    @staticmethod
+    def _add_part(name, group, part):
+        transform = cmds.createNode(
+            "transform", name=name, parent=group, skipSelect=True
+        )
+        selection = om.MSelectionList()
+        selection.add(transform)
+        om.MFnMesh().create(
+            om.MPointArray(part.points),
+            om.MIntArray([len(face) for face in part.faces]),
+            om.MIntArray([index for face in part.faces for index in face]),
+            parent=selection.getDependNode(0),
+        )
+        # Round things look round, and the edges of the metal stay crisp.
+        cmds.polySoftEdge(transform, angle=35, constructionHistory=False)
+        return transform
+
+    def _finish(self, mesh, name):
+        """Give a mesh one of the shared materials, which is made if needed."""
+        finish = FINISHES[name]
+        name = "{}_{}".format(MODELS, name.lower())
+        material, group = MATERIAL.format(name), SHADING_GROUP.format(name)
+        if cmds.objExists(material) and cmds.objExists(group):
+            cmds.sets(mesh, edit=True, forceElement=group)
+            return
+        delete_nodes(material, group)
+        self._assign_material(mesh, name)
+        cmds.setAttr(material + ".color", *finish.colour, type="double3")
+        cmds.setAttr(material + ".specularColor", *[finish.shine] * 3, type="double3")
+        cmds.setAttr(material + ".eccentricity", finish.blur)
 
     @staticmethod
     def _delete_light_nodes():

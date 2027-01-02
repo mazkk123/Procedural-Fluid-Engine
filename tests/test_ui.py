@@ -321,3 +321,29 @@ def test_running_a_drink(panel, scene):
     panel.run_button.click()
     finish(panel)
     assert panel.status.text().startswith("Done") and len(scene.fluid.parts) == 3
+
+
+def test_models_follow_the_settings_once_added(panel, scene):
+    buttons = [button.widget for button in panel.emitter.models]
+    assert all(button.isHidden() for button in buttons)
+    press(panel.sections[0].recipe, "Flat white")
+    assert not any(button.isHidden() for button in buttons)
+    assert buttons[0].text() == "Add portafilter and jug"
+    panel._update_scene()
+    assert scene.models == []
+    buttons[0].click()
+    assert [model.name for model in scene.models] == ["Portafilter", "Milk jug"]
+    assert panel.status.text() == "Added the portafilter and milk jug."
+    added = scene.models
+    panel.look.set_values({"surface_detail": 2.0})
+    panel._update_scene()
+    assert scene.models is added
+    press(panel.sections[0].recipe, "Espresso")
+    panel._update_scene()
+    assert [model.name for model in scene.models] == ["Portafilter"]
+    assert buttons[0].text() == "Add portafilter"
+    buttons[1].click()
+    assert scene.models == [] and "removed" in panel.status.text()
+    panel.emitter.set_values({"emitter_center": (0.367, 5.0, 0.347)})
+    panel._update_scene()
+    assert scene.models == []
