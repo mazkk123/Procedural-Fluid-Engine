@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from ..lighting import Light
+from ..models import Model
 from ..settings import SimulationSettings, Vector
 from .assets import Asset
 
@@ -67,6 +68,18 @@ class SceneAdapter(ABC):
     @abstractmethod
     def delete_lights(self) -> bool:
         """Remove the lights. Returns False if there were none."""
+
+    @abstractmethod
+    def create_models(self, models: List[Model]) -> None:
+        """Add models and animate them, replacing any that were created before."""
+
+    @abstractmethod
+    def has_models(self) -> bool:
+        """Whether the models from ``create_models`` are still there."""
+
+    @abstractmethod
+    def delete_models(self) -> bool:
+        """Remove the models. Returns False if there were none."""
 
     @abstractmethod
     def delete_fluid(self) -> bool:

@@ -57,6 +57,16 @@ class Source(NamedTuple):
     pours: bool  # a stream, rather than a block that is there at the start
 
 
+class ToolUse(NamedTuple):
+    """Something that liquids are poured from, and when."""
+
+    tool: str
+    nozzles: List[Vector]
+    radius: float  # of the widest stream that leaves it
+    begin: float  # as in Stream
+    end: float
+
+
 class Recipe(ABC):
     """Describes a complete drink, whatever its size and level of detail."""
 
@@ -101,6 +111,10 @@ class Recipe(ABC):
         """Whether there is too little time to pour everything."""
         return False
 
+    def tools(self) -> List[ToolUse]:
+        """What the liquids are poured from, in order of use."""
+        return []
+
     def outline(self) -> list:
         """Everything in ``sources``, as one list of polylines."""
         return [line for source in self.sources() for line in source.outline]
@@ -144,6 +158,7 @@ class Stream:
     begin: float
     end: float
     direction: Vector = (0.0, -1.0, 0.0)
+    tool: str = "Portafilter"
 
 
 class Drink(Recipe):
@@ -172,14 +187,33 @@ class Drink(Recipe):
             sources.append(Source(index, outline, True))
         return sources
 
+    def tools(self):
+        uses = {}
+        for stream, radius in zip(self.streams(), self._radii()):
+            use = uses.get(stream.tool)
+            if use:
+                radius, begin = max(radius, use.radius), min(stream.begin, use.begin)
+            else:
+                begin = stream.begin
+            uses[stream.tool] = ToolUse(
+                stream.tool, stream.nozzles, radius, begin, stream.end
+            )
+        return list(uses.values())
+
     def portafilter(self) -> List[Vector]:
         """The two spouts below a portafilter, side by side over the cup."""
         (x, y, z), apart = self.settings.emitter_center, 0.35 * self._narrowest()
         return [(x - apart, y, z), (x + apart, y, z)]
 
     def jug(self) -> List[Vector]:
-        """The lip of a milk jug, in front of the portafilter."""
+        """The lip of a milk jug, in front of the portafilter.
+
+        It is held closer to the cup, which also keeps it out from under the
+        machine, and makes the milk slip in rather than splash.
+        """
         x, y, z = self.settings.emitter_center
+        rim = self.settings.container_center[1] + self.settings.container_height
+        y = rim + 0.4 * (y - rim) if y > rim else y
         return [(x, y, z + 0.45 * self._narrowest())]
 
     def _narrowest(self):
@@ -269,8 +303,8 @@ class FlatWhite(Drink):
         inwards = (0.0, -1.0, -0.12)
         return [
             Stream(self.portafilter(), 0.0, 0.32),
-            Stream(self.jug(), 0.38, milk_ends, inwards),
-            Stream(self.jug(), milk_ends, 0.8, inwards),
+            Stream(self.jug(), 0.38, milk_ends, inwards, "Milk jug"),
+            Stream(self.jug(), milk_ends, 0.8, inwards, "Milk jug"),
         ]
 
 

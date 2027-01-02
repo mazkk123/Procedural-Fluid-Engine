@@ -17,6 +17,7 @@ class MemoryScene(SceneAdapter):
         self.folder = str(folder)
         self.fluid = None
         self.lights = []
+        self.models = []
         self.frames = []
         self.colour = None
         self.assets = []
@@ -48,6 +49,16 @@ class MemoryScene(SceneAdapter):
 
     def delete_lights(self):
         found, self.lights = bool(self.lights), []
+        return found
+
+    def create_models(self, models):
+        self.models = models
+
+    def has_models(self):
+        return bool(self.models)
+
+    def delete_models(self):
+        found, self.models = bool(self.models), []
         return found
 
     def delete_fluid(self):
