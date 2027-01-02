@@ -277,12 +277,16 @@ def test_picking_a_drink_sets_everything_up(panel, scene):
     settings = panel.settings
     assert settings.container_type == "Cup" and settings.display_as == "Surface"
     assert settings.frame_count == 300 and coffee.preset.get() == "Coffee"
-    assert panel.run_button.isEnabled() and "60%" in panel.summary.text()
+    assert panel.run_button.isEnabled() and "50%" in panel.summary.text()
     assert (coffee.header.text(), spouts.header.text()) == ("Coffee", "Spouts")
     assert spouts.fields["emitter_radius"].widget.isHidden()
     assert not spouts.fields["emitter_center"].widget.isHidden()
     assert not recipe.fields["foam_share"].widget.isHidden()
     assert not panel.look.materials.widget.isHidden()
+    assert settings.swirl == 0.5
+    press(recipe.recipe, "Macchiato")
+    assert not recipe.fields["milk_share"].widget.isHidden()
+    assert panel.run_button.isEnabled()
 
     press(recipe.recipe, "Espresso")
     assert recipe.fields["foam_share"].widget.isHidden()
@@ -292,13 +296,14 @@ def test_picking_a_drink_sets_everything_up(panel, scene):
     assert panel.run_button.isEnabled()
 
     press(recipe.recipe, "Single liquid")
+    assert settings.swirl == 0.0
     assert settings.frame_count == 120 and panel.look.materials.widget.isHidden()
     assert (coffee.header.text(), spouts.header.text()) == ("Fluid", "Starting shape")
     assert spouts.fields["emitter_center"].widget.isHidden()
     assert not spouts.fields["emitter_radius"].widget.isHidden()
 
 
-@pytest.mark.parametrize("name", ["Single liquid", "Espresso", "Flat white"])
+@pytest.mark.parametrize("name", ["Single liquid", "Espresso", "Flat white", "Macchiato"])
 def test_preview_draws_and_moves_every_recipe(panel, name):
     from PySide6 import QtTest
 

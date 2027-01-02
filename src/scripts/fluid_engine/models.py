@@ -124,9 +124,12 @@ class Tool(ABC):
 
     title = ""
 
-    def __init__(self, settings: SimulationSettings, use: ToolUse, last: bool):
+    def __init__(
+        self, settings: SimulationSettings, use: ToolUse, first: bool, last: bool
+    ):
         self.settings = settings
         self.use = use
+        self.first = first  # nothing else is poured before this
         self.last = last  # nothing else is poured after this
         self.unit = min(settings.container_radius, settings.container_top_radius)
 
@@ -156,7 +159,7 @@ class Tool(ABC):
 
 
 class Portafilter(Tool):
-    """Basket, handle and two spouts. It steps aside for the next tool."""
+    """Basket, handle and two spouts. It steps aside for the other tools."""
 
     title = "Portafilter"
 
@@ -199,17 +202,17 @@ class Portafilter(Tool):
 
     def poses(self):
         here = self._mouth()
-        if self.last:
-            return [self._pose(0.0, here)]
         # Straight out from under the machine first, and only then down.
         aside = here + np.array([-3.2, 0.0, 1.5]) * self.unit
         down = (aside[0], self._floor(), aside[2])
-        end = self.use.end
-        return [
-            self._pose(end + 0.005, here),
-            self._pose(end + 0.05, aside),
-            self._pose(end + 0.11, down),
-        ]
+        places = ((0.005, here), (0.05, aside), (0.11, down))
+        begin, end = self.use.begin, self.use.end
+        poses = []
+        if not self.first:
+            poses += [self._pose(begin - wait, at) for wait, at in reversed(places)]
+        if not self.last:
+            poses += [self._pose(end + wait, at) for wait, at in places]
+        return poses or [self._pose(0.0, here)]
 
 
 class MilkJug(Tool):
@@ -290,5 +293,5 @@ def make_models(settings: SimulationSettings) -> List[Model]:
     """Models of everything that the recipe pours from, if it pours at all."""
     uses = make_recipe(settings).tools()
     return [
-        TOOLS[use.tool](settings, use, use is uses[-1]).model() for use in uses
+        TOOLS[use.tool](settings, use, use is uses[0], use is uses[-1]).model() for use in uses
     ]

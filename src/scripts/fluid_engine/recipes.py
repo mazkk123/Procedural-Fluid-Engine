@@ -20,9 +20,12 @@ from .settings import (
 )
 
 # Streams are as thick as they need to be to flow at about this speed.
-POUR_SPEED = 4.0
+POUR_SPEED = 6.0
 MAX_POUR_SPEED = 14.0  # Faster than this is a jet, which would empty the cup.
 NOZZLE_LENGTH = 0.25
+# Share of the ideal narrowing to start a stream with. Streams slow their
+# narrowing down later on, so with all of it they would overshoot.
+NARROWING = 0.7
 
 FOAM = FluidPreset(450.0, 2.0, 5.0, 0.0728, (1.0, 0.97, 0.92), 0.0)
 CREMA = FluidPreset(550.0, 2.0, 5.0, 0.0728, (0.79, 0.53, 0.27), 0.0)
@@ -32,9 +35,11 @@ CREMA = FluidPreset(550.0, 2.0, 5.0, 0.0728, (0.79, 0.53, 0.27), 0.0)
 COFFEE_DRINK = dict(
     FLUID_PRESETS["Coffee"].values(),
     colour=COFFEE_ROASTS["Medium"],
-    time_step=0.025,
+    time_step=0.04,  # about real time at 24 frames per second
+    swirl=0.5,
     display_as="Surface",
     materials="Blended",
+    surface_smoothing=4,  # hides the grid on the thin streams
 )
 
 
@@ -123,7 +128,7 @@ class Recipe(ABC):
 class SingleLiquid(Recipe):
     """A block of one liquid that drops into the container."""
 
-    suggestions = {"time_step": 0.01, "frame_count": 120}
+    suggestions = {"time_step": 0.01, "frame_count": 120, "swirl": 0.0}
     summary = "One liquid that drops in as a block."
 
     def emitter(self) -> Emitter:
@@ -198,7 +203,7 @@ class Drink(Recipe):
             uses[stream.tool] = ToolUse(
                 stream.tool, stream.nozzles, radius, begin, stream.end
             )
-        return list(uses.values())
+        return sorted(uses.values(), key=lambda use: use.begin)
 
     def portafilter(self) -> List[Vector]:
         """The two spouts below a portafilter, side by side over the cup."""
@@ -237,12 +242,17 @@ class Drink(Recipe):
         limit = 0.3 * self._narrowest()
         return [min((area / POUR_SPEED) ** 0.5, limit) for area in self._areas()]
 
+    @staticmethod
+    def _speed(area, radius):
+        return area / radius**2
+
     def rushed(self):
-        speeds = [a / r**2 for a, r in zip(self._areas(), self._radii())]
+        speeds = [self._speed(a, r) for a, r in zip(self._areas(), self._radii())]
         return max(speeds) > MAX_POUR_SPEED
 
     def _inflows(self, counts):
         seconds, spacing = self._seconds(), self.spacing()
+        gravity = float(np.linalg.norm(self.settings.gravity))
         return [
             Spouts(
                 index,
@@ -253,9 +263,11 @@ class Drink(Recipe):
                 spacing,
                 stream.begin * seconds,
                 (stream.end - stream.begin) * seconds,
+                # What a stream at this speed needs to keep its volume.
+                NARROWING * gravity / (2.0 * self._speed(area, radius)),
             )
-            for index, (count, stream, radius) in enumerate(
-                zip(counts, self.streams(), self._radii())
+            for index, (count, stream, radius, area) in enumerate(
+                zip(counts, self.streams(), self._radii(), self._areas())
             )
         ]
 
@@ -281,13 +293,10 @@ class Espresso(Drink):
         ]
 
 
-class FlatWhite(Drink):
-    """Espresso, then steamed milk, finished with a little microfoam."""
+class MilkDrink(Drink):
+    """Espresso and steamed milk, with a little microfoam."""
 
-    suggestions = dict(
-        COFFEE_DRINK, frame_count=300, cup_fill=0.6, milk_share=0.67, foam_share=0.15
-    )
-    summary = "Espresso from a portafilter, then milk and foam from a jug."
+    INWARDS = (0.0, -1.0, -0.12)  # from the lip of the jug to the middle
 
     def ingredients(self):
         milk, foam = self.settings.milk_share, self.settings.foam_share
@@ -297,15 +306,37 @@ class FlatWhite(Drink):
             Ingredient("Foam", FOAM, milk * foam, 1.0, 0.1),
         ]
 
-    def streams(self):
-        # Foam pours slowest and last, which is why it ends up on top.
-        milk_ends = 0.8 - 0.4 * min(1.5 * self.settings.foam_share, 0.8)
-        inwards = (0.0, -1.0, -0.12)
+    def _from_jug(self, begin, end):
+        """The streams of milk and foam. Foam pours slowest, and comes last."""
+        change = end - 0.4 * min(1.5 * self.settings.foam_share, 0.8)
         return [
-            Stream(self.portafilter(), 0.0, 0.32),
-            Stream(self.jug(), 0.38, milk_ends, inwards, "Milk jug"),
-            Stream(self.jug(), milk_ends, 0.8, inwards, "Milk jug"),
+            Stream(self.jug(), begin, change, self.INWARDS, "Milk jug"),
+            Stream(self.jug(), change, end, self.INWARDS, "Milk jug"),
         ]
+
+
+class FlatWhite(MilkDrink):
+    """The milk is poured into the espresso."""
+
+    suggestions = dict(
+        COFFEE_DRINK, frame_count=300, cup_fill=0.5, milk_share=0.67, foam_share=0.15
+    )
+    summary = "Espresso from a portafilter, then milk and foam from a jug."
+
+    def streams(self):
+        return [Stream(self.portafilter(), 0.0, 0.32)] + self._from_jug(0.38, 0.86)
+
+
+class Macchiato(MilkDrink):
+    """The other way around, so that the portafilter does the mixing."""
+
+    suggestions = dict(
+        COFFEE_DRINK, frame_count=300, cup_fill=0.5, milk_share=0.7, foam_share=0.2
+    )
+    summary = "Milk and foam first, then espresso that is poured right through them."
+
+    def streams(self):
+        return [Stream(self.portafilter(), 0.56, 0.9)] + self._from_jug(0.04, 0.5)
 
 
 def make_collider(settings: SimulationSettings) -> Collider:
@@ -327,6 +358,7 @@ RECIPES: Dict[str, Type[Recipe]] = {
     "Single liquid": SingleLiquid,
     "Espresso": Espresso,
     "Flat white": FlatWhite,
+    "Macchiato": Macchiato,
 }
 # Every ingredient that can have a mesh and a material of its own, in the order
 # of their tints. Coffee is the liquid that the user sets up.
@@ -338,6 +370,10 @@ FROTHY = ("Crema", "Foam")  # These have a matte finish.
 def is_drink(name: str) -> bool:
     """Whether the recipe called ``name`` is poured into a cup."""
     return issubclass(RECIPES[name], Drink)
+
+
+def has_milk(name: str) -> bool:
+    return issubclass(RECIPES[name], MilkDrink)
 
 
 def liquid_called(name: str, settings: SimulationSettings) -> FluidPreset:

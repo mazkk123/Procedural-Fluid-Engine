@@ -21,6 +21,9 @@ class Liquid:
     tint: float = 0.0
     # How readily it blends with others, from 0 (never) to 1.
     mobility: float = 1.0
+    # Like viscosity, but it only resists being squashed. Layers can still slide
+    # past each other, so it softens impacts without stopping eddies.
+    damping: float = 0.0
 
 
 class LiquidTable:
@@ -33,6 +36,7 @@ class LiquidTable:
         self.density = column("density")
         self.sound_speed = column("sound_speed")
         self.viscosity = column("viscosity")
+        self.damping = column("damping")
         self.surface_tension = column("surface_tension")
         self.buoyancy = column("buoyancy")
         self.tint = column("tint")
