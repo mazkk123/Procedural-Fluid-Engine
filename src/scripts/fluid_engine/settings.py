@@ -65,6 +65,8 @@ class SimulationSettings:
     viewport_percent: int = 100
     surface_detail: float = 1.5
     surface_smoothing: int = 2
+    bubbles: float = 0.0  # share of them that is shown
+    bubble_size: float = 1.0
 
     # Lights
     light_rig: str = "Studio"

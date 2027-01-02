@@ -85,6 +85,11 @@ Good to know:
   to replace with the materials of your renderer.
 - A stream gets thinner as it falls, like a real one. If its surface looks uneven, use
   more particles or raise *Smoothing* under Look.
+- Streams drag air under, which rises as bubbles, floats together as froth and pops
+  after a while. *Bubbles* and *Bubble size* (under Look) change how much of it you see,
+  without simulating again. Bubbles show along with the *Surface*, as the mesh
+  `coffeeWorks_bubbles` with a material of its own. Each drink saves them to a second
+  cache file that ends in `_bubbles`. They follow the liquid but do not push it.
 - The surface is always built from all of the particles. Its number of vertices
   changes from frame to frame, so renderers cannot add motion blur to it.
 - *Clarity* (under Fluid) makes the surface see-through. For realistic refraction,
@@ -139,12 +144,13 @@ emitters, containers, particle shapes and light setups then appear in the panel 
 | `Emitter`, `Distribution` | `core/emitters.py` | cylinder, box; uniform, random |
 | `Collider` | `core/colliders.py` | cup, box, floor |
 | `FluidSolver` | `core/solver.py` | SPH, and the compiled version in `core/turbo.py` |
-| `Representation` | `representations.py` | particles, surface |
+| `Representation` | `representations.py` | particles, surface, bubbles |
 | `Surfacer`, `Splatter` | `core/surfacing.py`, `core/splatting.py` | surface nets; NumPy and compiled |
 | `LightRig` | `lighting.py` | studio, sunlight, spotlight |
 | `Recipe` | `recipes.py` | single liquid, espresso, flat white, macchiato |
 | `Tool` | `models.py` | portafilter, milk jug |
 | `Inflow` | `core/inflows.py` | block, spouts |
+| `SecondaryParticles` | `core/bubbles.py` | bubbles |
 | `CellLayout` | `core/cells.py` | dense grid, hash grid, automatic |
 | `ParticleShape` | `shapes.py` | octahedron, icosahedron, icosphere |
 | `SceneAdapter` | `scene/base.py` | Maya |

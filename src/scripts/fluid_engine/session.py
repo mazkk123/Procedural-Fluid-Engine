@@ -51,6 +51,7 @@ class FluidSession:
             frame_count=settings.frame_count,
             spacing=recipe.spacing(),
             parts=parts if len(parts) > 1 else [],
+            bubbles=job.bubble_path,
         )
         self.scene.create_fluid(cache, settings)
         self._start_frame = settings.start_frame

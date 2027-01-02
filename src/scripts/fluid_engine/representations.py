@@ -37,6 +37,8 @@ class MeshData:
 class Representation(ABC):
     """Builds the mesh that is shown for one frame."""
 
+    overlay = False  # whether it is shown along with another one
+
     def build(self, particles: np.ndarray, options: DisplayOptions) -> MeshData:
         """The mesh for the rows of a cache, which can have a tint column.
 
@@ -96,8 +98,28 @@ class SurfaceRepresentation(Representation):
         )
 
 
+class BubbleRepresentation(Representation):
+    """A ball for every bubble. The last column of its cache has their sizes."""
+
+    overlay = True
+
+    def _select(self, particles, options):
+        shown = len(particles) * options.percent // 100
+        return particles[np.arange(shown) * len(particles) // max(shown, 1)]
+
+    def _build(self, centres, sizes, options):
+        ball = PARTICLE_SHAPES["Smooth"]
+        radii = options.radius * sizes[:, None, None]
+        points = (centres[:, None, :] + radii * ball.vertices).reshape(-1, 3)
+        normals = np.tile(ball.vertices, (len(centres), 1))
+        return MeshData(points, ball.triangles(len(centres)), normals)
+
+
 # The order is stored in Maya scenes as an enum, so only ever add to the end.
 REPRESENTATIONS: Dict[str, type] = {
     "Particles": ParticleRepresentation,
     "Surface": SurfaceRepresentation,
+    "Bubbles": BubbleRepresentation,
 }
+# Those that show the fluid itself.
+SKINS = tuple(name for name, kind in REPRESENTATIONS.items() if not kind.overlay)

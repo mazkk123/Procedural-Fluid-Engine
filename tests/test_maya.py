@@ -267,7 +267,8 @@ def test_every_liquid_gets_a_material(cmds, maya_scene):
     assert cmds.links[fluid + "_material.color"] == ramp + ".outColor"
     stops = [attrs["{}.colorEntryList[{}].color".format(ramp, i)] for i in range(6)]
     assert stops[0] == pytest.approx(settings.colour) and stops == sorted(stops)
-    assert maya_scene.copy_mesh() == fluid + "_mesh1"
+    bubbles = "coffeeWorks_bubbles_mesh1"
+    assert maya_scene.copy_mesh() == "{}_mesh1, {}".format(fluid, bubbles)
 
     settings.materials = "Separate"
     maya_scene.update_look(settings)
@@ -275,11 +276,13 @@ def test_every_liquid_gets_a_material(cmds, maya_scene):
     assert all(attrs[name + ".visibility"] for name in liquids)
     colours = {attrs[name + "_material.color"] for name in liquids}
     assert len(colours) == 3
-    assert maya_scene.copy_mesh().count("_mesh1") == 3
+    assert maya_scene.copy_mesh().count("_mesh1") == 4
 
     # Picking another recipe afterwards must not upset what is in the scene.
     settings.recipe = "Single liquid"
     maya_scene.update_look(settings)
+    cmds.delete(bubbles)
+    cmds.delete(bubbles + "1")
     for name in [fluid] + liquids:
         cmds.delete(name + "_mesh1") if name + "_mesh1" in cmds.nodes else None
     session.start(settings)

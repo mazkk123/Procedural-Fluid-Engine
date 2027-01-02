@@ -37,6 +37,7 @@ COFFEE_DRINK = dict(
     display_as="Surface",
     materials="Blended",
     surface_smoothing=4,  # hides the grid on the thin streams
+    bubbles=0.75,
 )
 
 

@@ -29,6 +29,7 @@ class FluidCache:
     frame_count: int
     spacing: float  # distance between particles
     parts: List[FluidPart] = field(default_factory=list)
+    bubbles: str = ""  # path of a cache with their sizes, if there are any
 
 
 class SceneAdapter(ABC):

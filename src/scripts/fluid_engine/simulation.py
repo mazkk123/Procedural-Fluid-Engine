@@ -1,6 +1,7 @@
 """Turns settings into a running simulation."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterator, List, Type
@@ -8,6 +9,7 @@ from typing import Iterator, List, Type
 import numpy as np
 
 from .cache import CacheWriter, cache_size
+from .core.bubbles import Bubbles
 from .core.liquids import Liquid
 from .core.solver import FluidSolver, SPHSolver
 from .recipes import Ingredient, make_collider, make_recipe
@@ -153,14 +155,17 @@ def summarise(settings: SimulationSettings) -> Summary:
             "More than {:,} particles need the fast engine. "
             "Install it below, or lower the count.".format(limit)
         )
+    size = cache_size(
+        settings.frame_count,
+        settings.particle_count,
+        len(recipe.ingredients()) > 1,
+    )
+    if poured:
+        size += cache_size(settings.frame_count, Bubbles.CAPACITY, True)
     return Summary(
         fill,
         collider.level(volume),
-        cache_size(
-            settings.frame_count,
-            settings.particle_count,
-            len(recipe.ingredients()) > 1,
-        ),
+        size,
         problems,
     )
 
@@ -173,8 +178,16 @@ class Progress:
     frame_finished: bool
 
 
+def has_bubbles(settings: SimulationSettings) -> bool:
+    """Whether anything is poured, which is what drags air into a drink."""
+    return make_recipe(settings).sources()[0].pours
+
+
 class SimulationJob:
-    """Runs a simulation into a cache file, in small resumable steps."""
+    """Runs a simulation into a cache file, in small resumable steps.
+
+    The bubbles of a drink go to a second file, at ``bubble_path``.
+    """
 
     def __init__(self, settings: SimulationSettings, cache_path: str):
         self.settings = settings.copy()
@@ -186,11 +199,29 @@ class SimulationJob:
             self.settings.particle_count,
             tinted=len(self.solver.liquids) > 1,
         )
+        self.bubbles, self.bubble_path = None, ""
+        if has_bubbles(self.settings):
+            self.bubbles = Bubbles(self.solver.spacing, self.solver.collider)
+            self.bubble_path = os.path.splitext(cache_path)[0] + "_bubbles.npy"
+            self._bubble_writer = CacheWriter(
+                self.bubble_path,
+                self.settings.frame_count,
+                Bubbles.CAPACITY,
+                tinted=True,
+            )
         self._write(0)
 
     def _write(self, frame: int) -> None:
         solver = self.solver
         self._writer.write(frame, solver.positions, solver.rows, solver.tints)
+        if self.bubbles:
+            if frame:
+                self.bubbles.advance(
+                    solver.positions, solver.velocities, solver.frame_duration
+                )
+            self._bubble_writer.write(
+                frame, self.bubbles.positions, tints=self.bubbles.sizes
+            )
 
     def run(self) -> Iterator[Progress]:
         """Yield after each solver substep. The first frame is the start pose."""

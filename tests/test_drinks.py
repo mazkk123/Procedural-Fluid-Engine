@@ -6,7 +6,7 @@ from fluid_engine.core.inflows import Inflow, Spouts
 from fluid_engine.core.solver import SPHSolver
 from fluid_engine.core.surfacing import SurfaceNets
 from fluid_engine.recipes import RECIPES, Drink, Recipe, blended_colour, make_recipe
-from fluid_engine.representations import REPRESENTATIONS, DisplayOptions
+from fluid_engine.representations import REPRESENTATIONS, SKINS, DisplayOptions
 from fluid_engine.session import FluidSession
 from fluid_engine.settings import SimulationSettings
 from fluid_engine.simulation import make_solver, summarise
@@ -143,7 +143,7 @@ def test_surface_takes_the_tint_of_what_is_near():
     assert 0.2 < middle.min() and middle.max() < 0.8
 
 
-@pytest.mark.parametrize("name", REPRESENTATIONS)
+@pytest.mark.parametrize("name", SKINS)
 def test_particles_that_are_still_to_come_are_not_shown(name):
     particles = np.full((6, 4), np.nan)
     options = DisplayOptions(spacing=1.0, radius=0.5)

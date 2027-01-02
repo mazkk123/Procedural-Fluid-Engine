@@ -26,6 +26,7 @@ PLUGIN_PATH = "{}/src/plug-ins/{}.py".format(
 NODE_TYPE = "fluidParticleCache"
 
 FLUID = "coffeeWorks_fluid"
+BUBBLES = "coffeeWorks_bubbles"
 # The names of the nodes that belong to FLUID, or to one of its liquids.
 CACHE_NODE = "{}_cache"
 MATERIAL = "{}_material"
@@ -33,11 +34,14 @@ SHADING_GROUP = "{}_SG"
 COLOUR_RAMP = "{}_colour"
 CLARITY_RAMP = "{}_clarity"
 PLACEMENT = "{}_placement"
+VIEW_ANGLE = "{}_angle"
 GUIDES = "coffeeWorks_guides"
 LIGHTS = "coffeeWorks_lights"
 MODELS = "coffeeWorks_models"
 ASSET_GROUP = "coffeeWorks_{}"
 RAMP_STOPS = 6
+# How clear a bubble is, from where it is seen edge on to where it faces you.
+FILM = ((0.0, 0.25), (0.45, 0.75), (1.0, 0.97))
 
 
 def liquid_names() -> dict:
@@ -102,6 +106,9 @@ class MayaScene(SceneAdapter):
             names = liquid_names()
             for part in cache.parts:
                 self._create_mesh(names[part.name], cache, part)
+            if cache.bubbles:
+                self._create_mesh(BUBBLES, cache, path=cache.bubbles)
+                self._add_film()
             if cache.parts:
                 self._add_ramps()
                 # Viewports leave out textures until they are told otherwise.
@@ -189,8 +196,9 @@ class MayaScene(SceneAdapter):
                 COLOUR_RAMP,
                 CLARITY_RAMP,
                 PLACEMENT,
+                VIEW_ANGLE,
             )
-            names = [FLUID] + list(liquid_names().values())
+            names = [FLUID, BUBBLES] + list(liquid_names().values())
             return delete_nodes(*[k.format(name) for name in names for k in kinds])
 
     def load_asset(self, asset):
@@ -243,10 +251,10 @@ class MayaScene(SceneAdapter):
 
     @staticmethod
     def _meshes():
-        names = [FLUID] + list(liquid_names().values())
+        names = [FLUID, BUBBLES] + list(liquid_names().values())
         return [name for name in names if cmds.objExists(CACHE_NODE.format(name))]
 
-    def _create_mesh(self, name, cache, part=None):
+    def _create_mesh(self, name, cache, part=None, path=None):
         transform = cmds.createNode("transform", name=name, skipSelect=True)
         mesh = cmds.createNode(
             "mesh", name=name + "Shape", parent=transform, skipSelect=True
@@ -254,7 +262,7 @@ class MayaScene(SceneAdapter):
         node = cmds.createNode(
             NODE_TYPE, name=CACHE_NODE.format(name), skipSelect=True
         )
-        cmds.setAttr(node + ".cacheFile", cache.path, type="string")
+        cmds.setAttr(node + ".cacheFile", path or cache.path, type="string")
         cmds.setAttr(node + ".startFrame", cache.start_frame)
         cmds.setAttr(node + ".cachedFrames", 1)
         cmds.setAttr(node + ".particleSpacing", cache.spacing)
@@ -274,6 +282,7 @@ class MayaScene(SceneAdapter):
         }
         surface = settings.display_as == "Surface"
         separate = bool(names) and settings.materials == "Separate"
+        self._show_bubbles(settings, surface)
         for name, mesh in names.items():
             self._show(mesh, separate)
             self._style(mesh, liquid_called(name, settings), surface, name in FROTHY)
@@ -299,6 +308,42 @@ class MayaScene(SceneAdapter):
             self._set_stop(
                 CLARITY_RAMP, stop, amount, [clarity if surface else 0.0] * 3
             )
+
+    def _show_bubbles(self, settings, surface):
+        node = CACHE_NODE.format(BUBBLES)
+        if not cmds.objExists(node):
+            return
+        self._show(BUBBLES, surface and settings.bubbles > 0.0)
+        cmds.setAttr(node + ".displayAs", list(REPRESENTATIONS).index("Bubbles"))
+        cmds.setAttr(node + ".particleRadius", settings.bubble_size)
+        percent = max(int(round(100 * settings.bubbles)), 1)
+        cmds.setAttr(node + ".displayPercent", percent)
+
+    @staticmethod
+    def _add_film():
+        """Make bubbles clear in the middle and milky around the edge."""
+        material = MATERIAL.format(BUBBLES)
+        angle = cmds.shadingNode(
+            "samplerInfo",
+            asUtility=True,
+            name=VIEW_ANGLE.format(BUBBLES),
+            skipSelect=True,
+        )
+        ramp = cmds.shadingNode(
+            "ramp", asTexture=True, name=CLARITY_RAMP.format(BUBBLES), skipSelect=True
+        )
+        cmds.setAttr(ramp + ".type", 0)  # along V
+        cmds.setAttr(ramp + ".interpolation", 4)  # smooth
+        for stop, (position, clarity) in enumerate(FILM):
+            entry = "{}.colorEntryList[{}]".format(ramp, stop)
+            cmds.setAttr(entry + ".position", position)
+            cmds.setAttr(entry + ".color", clarity, clarity, clarity, type="double3")
+        cmds.connectAttr(angle + ".facingRatio", ramp + ".vCoord")
+        cmds.connectAttr(ramp + ".outColor", material + ".transparency")
+        cmds.setAttr(material + ".color", 0.95, 0.84, 0.68, type="double3")
+        cmds.setAttr(material + ".specularColor", 0.9, 0.9, 0.9, type="double3")
+        cmds.setAttr(material + ".eccentricity", 0.06)
+        cmds.setAttr(BUBBLES + "Shape.castsShadows", False)
 
     @staticmethod
     def _show(mesh, visible):

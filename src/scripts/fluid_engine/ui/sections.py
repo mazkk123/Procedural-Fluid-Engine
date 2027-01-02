@@ -8,7 +8,7 @@ from ..core.colliders import COLLIDERS
 from ..core.emitters import DISTRIBUTIONS, EMITTERS
 from ..lighting import LIGHT_RIGS
 from ..recipes import RECIPES, has_milk, is_drink, make_recipe
-from ..representations import REPRESENTATIONS
+from ..representations import SKINS
 from ..scene.assets import Asset, assets_of_kind
 from ..settings import (
     COFFEE_ROASTS,
@@ -738,6 +738,7 @@ class LookSection(Section):
 
     def __init__(self, number: int, copy_mesh: Callable[[], None]):
         self._copy_mesh = copy_mesh
+        self._drink = False
         super().__init__(number)
 
     def _build(self):
@@ -745,7 +746,7 @@ class LookSection(Section):
             "display_as",
             ChoiceField(
                 "Show as",
-                REPRESENTATIONS,
+                SKINS,
                 "Separate particles, or one continuous liquid mesh.\n"
                 "You can switch at any time without simulating again.",
                 {"Particles": DotsGlyph(True), "Surface": WaveGlyph()},
@@ -823,6 +824,32 @@ class LookSection(Section):
                 ),
             ),
         ]
+        self.bubble_fields = [
+            self.add(
+                "bubbles",
+                NumberField(
+                    "Bubbles",
+                    0.0,
+                    1.0,
+                    2,
+                    "How many of the bubbles to show. They form where a stream\n"
+                    "hits the drink, float together as froth and pop.",
+                    ends=("None", "Frothy"),
+                ),
+            ),
+            self.add(
+                "bubble_size",
+                NumberField(
+                    "Bubble size",
+                    0.3,
+                    3.0,
+                    2,
+                    "At 1 most are as fine as those of a fresh coffee.",
+                    ends=("Fine", "Large"),
+                ),
+                advanced=True,
+            ),
+        ]
         self.add_button(
             "Copy this frame to a mesh",
             "Make an ordinary mesh of the fluid as it is now,\n"
@@ -836,8 +863,11 @@ class LookSection(Section):
             self.set_relevant(field, not surface)
         for field in self.surface_fields:
             self.set_relevant(field, surface)
+        for field in self.bubble_fields:
+            self.set_relevant(field, surface and self._drink)
 
     def adapt(self, settings):
+        self._drink = is_drink(settings.recipe)
         self.set_relevant(self.materials, is_drink(settings.recipe))
         self._refresh()
 
