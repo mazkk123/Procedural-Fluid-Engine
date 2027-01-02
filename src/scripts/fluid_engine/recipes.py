@@ -23,9 +23,6 @@ from .settings import (
 POUR_SPEED = 6.0
 MAX_POUR_SPEED = 14.0  # Faster than this is a jet, which would empty the cup.
 NOZZLE_LENGTH = 0.25
-# Share of the ideal narrowing to start a stream with. Streams slow their
-# narrowing down later on, so with all of it they would overshoot.
-NARROWING = 0.7
 
 FOAM = FluidPreset(450.0, 2.0, 5.0, 0.0728, (1.0, 0.97, 0.92), 0.0)
 CREMA = FluidPreset(550.0, 2.0, 5.0, 0.0728, (0.79, 0.53, 0.27), 0.0)
@@ -252,7 +249,6 @@ class Drink(Recipe):
 
     def _inflows(self, counts):
         seconds, spacing = self._seconds(), self.spacing()
-        gravity = float(np.linalg.norm(self.settings.gravity))
         return [
             Spouts(
                 index,
@@ -263,11 +259,10 @@ class Drink(Recipe):
                 spacing,
                 stream.begin * seconds,
                 (stream.end - stream.begin) * seconds,
-                # What a stream at this speed needs to keep its volume.
-                NARROWING * gravity / (2.0 * self._speed(area, radius)),
+                self.settings.gravity,
             )
-            for index, (count, stream, radius, area) in enumerate(
-                zip(counts, self.streams(), self._radii(), self._areas())
+            for index, (count, stream, radius) in enumerate(
+                zip(counts, self.streams(), self._radii())
             )
         ]
 

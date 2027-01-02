@@ -186,3 +186,28 @@ def test_streams_have_no_gaps_or_steps(count):
             assert pieces(SurfaceNets().build(solver.positions, spacing)) == 1
     # Something leaves the spouts on nearly every frame, not a layer now and then.
     assert np.count_nonzero(released) > 0.8 * len(released)
+
+
+@pytest.mark.parametrize("stream", [0, 1])
+def test_streams_of_many_particles_narrow_as_they_fall(stream):
+    """They once burst open like a shower, the more particles the worse."""
+    settings = SimulationSettings(recipe="Flat white", particle_count=40000)
+    for name, value in RECIPES["Flat white"].suggestions.items():
+        setattr(settings, name, value)
+    recipe, solver = make_recipe(settings), make_solver(settings)
+    inflow = recipe.inflows()[stream]
+    inflow.begin = 0.0
+    solver.pour([inflow])
+    for _ in range(8):
+        list(solver.advance())
+    nozzle = np.array(recipe.streams()[stream].nozzles[0])
+    near = np.abs(solver.positions[:, 0] - nozzle[0]) < 0.3
+    points = solver.positions[near]
+
+    def width(height):
+        layer = points[np.abs(points[:, 1] - height) < 0.1][:, [0, 2]]
+        assert len(layer) > 20
+        return np.hypot(*(layer - np.median(layer, axis=0)).T).max()
+
+    top, bottom = width(nozzle[1] - 0.2), width(nozzle[1] - 1.6)
+    assert bottom < top < 1.2 * np.hypot(*inflow.offsets[:, [0, 2]].T).max()

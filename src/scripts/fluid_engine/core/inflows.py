@@ -34,6 +34,12 @@ class Inflow(ABC):
         self.released = due
         return self._place(index, time)
 
+    def follow(self, indices: np.ndarray) -> None:
+        """Told where in the solver the particles are that were just released."""
+
+    def steer(self, time: float, velocities: np.ndarray) -> None:
+        """Adjust ``velocities`` of the whole solver in place, after each step."""
+
 
 class Block(Inflow):
     """A solid shape that is there from the start."""
@@ -59,12 +65,21 @@ class Spouts(Inflow):
     The speed follows from the number of particles, so that every one of them
     is out at the end. The particles leave one by one rather than in flat layers,
     which would show up as steps in the stream.
+
+    Until a particle hits something, it keeps to its course. The slightest push
+    between neighbours would otherwise burst the stream apart as it falls, as
+    the solver has no force that holds so thin a stream together.
     """
 
     GOLDEN_ANGLE = np.pi * (3.0 - 5.0**0.5)
     # Share of the radius by which particles are off their place. Without it, they
     # would land exactly on top of each other and pile up into a tower.
     WOBBLE = 0.1
+    # Particles below this share of the speed of a free fall have hit something.
+    FALLING = 0.85
+    # For this many spacings the spout pushes them, whatever is in the way. They
+    # have others below but none above yet, which would throw them back up.
+    PUSHED = 4.0
 
     def __init__(
         self,
@@ -76,10 +91,10 @@ class Spouts(Inflow):
         spacing,
         begin,
         duration,
-        narrowing: float = 0.0,
+        gravity=(0.0, 0.0, 0.0),
     ):
-        """``narrowing`` is how fast the stream draws together, per second. A
-        falling stream speeds up, so it has to get thinner or it would tear."""
+        """``gravity`` is what speeds the stream up. It gets thinner as it does,
+        because the same amount of liquid passes everywhere."""
         super().__init__(kind, count)
         self.begin = float(begin)
         area = np.pi * max(float(radius), 1e-9) ** 2
@@ -96,7 +111,11 @@ class Spouts(Inflow):
         direction = direction / np.linalg.norm(direction)
         flow = len(disc) * spacing**3 / self.interval
         self.velocity = direction * flow / area
-        self.inwards = -float(narrowing) * np.tile(disc, (len(nozzles), 1))[order]
+        self.pushed = self.PUSHED * spacing / np.linalg.norm(self.velocity)
+        self.gravity = np.asarray(gravity, dtype=float)
+        self.offsets = np.tile(disc, (len(nozzles), 1))[order]
+        self._falling = np.empty(0, dtype=np.int64)  # places in the solver
+        self._numbers = np.empty(0, dtype=np.int64)  # which of ours they are
 
     @staticmethod
     def _cross_section(radius, ideal):
@@ -140,10 +159,42 @@ class Spouts(Inflow):
         return int(rounds) * len(self.places) + int(started)
 
     def _place(self, index, time):
-        rounds, place = np.divmod(index, len(self.places))
-        age = time - self.begin - (rounds + self.moments[place]) * self.interval
-        velocities = self.velocity + self.inwards[place]
+        place, age = index % len(self.places), self._age(index, time)
+        velocities = self._course(place, age)
         angle = index * self.GOLDEN_ANGLE
         off = np.column_stack((np.cos(angle), 0.0 * angle, np.sin(angle)))
         start = self.places[place] + self.wobble * off
         return start + age[:, None] * velocities, velocities
+
+    def _age(self, index, time):
+        rounds, place = np.divmod(index, len(self.places))
+        return time - self.begin - (rounds + self.moments[place]) * self.interval
+
+    def _course(self, place, age, along=None):
+        """Velocities in a free fall, or with the speeds ``along`` it if given."""
+        fall = self.velocity + age[:, None] * self.gravity
+        speed = np.linalg.norm(fall, axis=1)
+        # The radius goes with the square root of 1 / speed.
+        start = np.linalg.norm(self.velocity)
+        gain = fall @ self.gravity / speed
+        pinch = -0.5 * gain / speed * np.sqrt(start / speed)
+        share = 1.0 if along is None else (along / speed)[:, None]
+        return fall * share + pinch[:, None] * self.offsets[place]
+
+    def follow(self, indices):
+        numbers = np.arange(self.released - len(indices), self.released)
+        self._falling = np.append(self._falling, indices)
+        self._numbers = np.append(self._numbers, numbers)
+
+    def steer(self, time, velocities):
+        if not len(self._falling):
+            return
+        age = self._age(self._numbers, time)
+        fall = self.velocity + age[:, None] * self.gravity
+        speed = np.linalg.norm(fall, axis=1)
+        along = np.einsum("ij,ij->i", velocities[self._falling], fall) / speed
+        along = np.where(age < self.pushed, speed, along)
+        free = along > self.FALLING * speed
+        self._falling, self._numbers = self._falling[free], self._numbers[free]
+        place = self._numbers % len(self.places)
+        velocities[self._falling] = self._course(place, age[free], along[free])

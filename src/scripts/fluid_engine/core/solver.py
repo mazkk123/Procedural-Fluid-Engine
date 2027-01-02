@@ -97,6 +97,8 @@ class FluidSolver(ABC):
             positions, velocities = inflow.release(self.time)
             if len(positions):
                 self.add(positions, velocities, inflow.kind, first)
+                count = len(self.positions)
+                inflow.follow(np.arange(count - len(positions), count))
             begin += inflow.count
 
     def add(self, positions, velocities, kind: int = 0, first_row: int = 0) -> None:
@@ -134,6 +136,8 @@ class FluidSolver(ABC):
             # Finish exactly, rather than leaving a rounding-error sized step.
             elapsed = self.frame_duration if step == remaining else elapsed + step
             self.time = began + elapsed
+            for inflow in self.inflows:
+                inflow.steer(self.time, self.velocities)
             self._release()
             yield elapsed / self.frame_duration
 
