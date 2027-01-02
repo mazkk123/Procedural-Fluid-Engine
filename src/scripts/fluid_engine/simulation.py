@@ -8,9 +8,9 @@ from typing import Iterator, List, Type
 import numpy as np
 
 from .cache import CacheWriter, cache_size
-from .core.colliders import COLLIDERS, Collider
-from .core.emitters import DISTRIBUTIONS, EMITTERS, Emitter
+from .core.liquids import Liquid
 from .core.solver import FluidSolver, SPHSolver
+from .recipes import Ingredient, make_collider, make_recipe
 from .settings import (
     MAX_PARTICLES,
     MAX_PARTICLES_WITHOUT_TURBO,
@@ -29,6 +29,9 @@ MIN_DAMPING_SPEED = 45.0
 # Damping is the same for every count from here up. If it kept shrinking with
 # the particles, a detailed result would splash far more than its draft.
 DAMPING_REFERENCE_COUNT = 5000
+# Rate per second at which liquids blend, with the slider at its end. This is for
+# the count above, as exchanges between smaller particles reach less far.
+BLENDING_PER_UNIT = 40.0
 
 
 @lru_cache(maxsize=1)
@@ -47,60 +50,54 @@ def turbo_available() -> bool:
     return best_solver() is not SPHSolver
 
 
-def make_emitter(settings: SimulationSettings) -> Emitter:
-    return EMITTERS[settings.emitter_shape](
-        settings.emitter_center,
-        settings.emitter_radius,
-        settings.emitter_height,
-        DISTRIBUTIONS[settings.distribution](),
-    )
-
-
-def make_collider(settings: SimulationSettings) -> Collider:
-    return COLLIDERS[settings.container_type](
-        settings.container_center,
-        settings.container_radius,
-        settings.container_top_radius,
-        settings.container_height,
-    )
-
-
 def make_solver(settings: SimulationSettings, solver_type=None) -> FluidSolver:
     solver_type = solver_type or best_solver()
-    emitter = make_emitter(settings)
-    spacing = emitter.spacing(settings.particle_count)
+    recipe = make_recipe(settings)
+    spacing = recipe.spacing()
     radius = settings.neighbour_range * spacing
-    damping_radius = settings.neighbour_range * emitter.spacing(DAMPING_REFERENCE_COUNT)
-    sound_speed = (settings.stiffness * SOUND_SPEED_SQUARED_PER_STIFFNESS) ** 0.5
-    viscosity = (
-        settings.viscosity * VISCOSITY_PER_UNIT
-        + ARTIFICIAL_VISCOSITY
-        * max(radius, damping_radius)
-        * max(sound_speed, MIN_DAMPING_SPEED)
-        * settings.density
+    damping_radius = settings.neighbour_range * max(
+        spacing, recipe.spacing(DAMPING_REFERENCE_COUNT)
     )
-    solver = solver_type.from_physics(
-        positions=emitter.emit(settings.particle_count),
-        frame_duration=settings.time_step,
+    reach = spacing / recipe.spacing(DAMPING_REFERENCE_COUNT)
+    several = len(recipe.ingredients()) > 1
+    solver = solver_type(
+        [make_liquid(item, damping_radius) for item in recipe.ingredients()],
         spacing=spacing,
         radius=radius,
-        rest_density=settings.density,
-        sound_speed=sound_speed,
-        viscosity=viscosity,
-        surface_tension=settings.surface_tension,
-        buoyancy=settings.buoyancy,
+        frame_duration=settings.time_step,
         gravity=settings.gravity,
         collider=make_collider(settings),
         bounciness=settings.bounciness,
-        initial_velocity=settings.initial_velocity,
+        blending=settings.blending * BLENDING_PER_UNIT / reach**2 if several else 0.0,
     )
-    solver.calibrate_mass()
+    solver.pour(recipe.inflows())
+    if len(solver.positions) == settings.particle_count:
+        solver.calibrate(solver.positions)
+    else:
+        # It is still empty, so go by how the particles will be at rest.
+        solver.calibrate(spacing * np.stack(np.indices((9, 9, 9)), -1).reshape(-1, 3))
     return solver
+
+
+def make_liquid(ingredient: Ingredient, damping_radius: float) -> Liquid:
+    preset = ingredient.preset
+    sound_speed = (preset.stiffness * SOUND_SPEED_SQUARED_PER_STIFFNESS) ** 0.5
+    damping = ARTIFICIAL_VISCOSITY * max(sound_speed, MIN_DAMPING_SPEED)
+    return Liquid(
+        density=preset.density,
+        sound_speed=sound_speed,
+        viscosity=preset.viscosity * VISCOSITY_PER_UNIT
+        + damping * damping_radius * preset.density,
+        surface_tension=preset.surface_tension,
+        buoyancy=preset.buoyancy,
+        tint=ingredient.tint,
+        mobility=ingredient.mobility,
+    )
 
 
 def particle_spacing(settings: SimulationSettings) -> float:
     """Distance between neighbouring particles in the undisturbed fluid."""
-    return make_emitter(settings).spacing(settings.particle_count)
+    return make_recipe(settings).spacing()
 
 
 @dataclass
@@ -114,15 +111,24 @@ class Summary:
 
 
 def summarise(settings: SimulationSettings) -> Summary:
-    emitter, collider = make_emitter(settings), make_collider(settings)
+    recipe, collider = make_recipe(settings), make_collider(settings)
     problems = []
-    corners = np.concatenate(emitter.outline())
-    if not collider.contains(corners).all():
+    volume, poured = recipe.volume(), recipe.sources()[0].pours
+    if poured and not np.isfinite(collider.volume):
+        problems.append("A drink needs a cup. Set Walls to Cup or Box.")
+    elif not collider.contains(np.concatenate(recipe.outline())).all():
         problems.append(
-            "The emitter sticks out of the container. "
+            "The spouts are not above the container. Press Centre over container."
+            if poured
+            else "The emitter sticks out of the container. "
             "Make it narrower, or press Centre over container."
         )
-    fill = emitter.volume / collider.volume
+    if recipe.rushed():
+        problems.append(
+            "There is too little time to pour this much. "
+            "Raise Frames or Speed under Timing, or lower Cup fill."
+        )
+    fill = volume / collider.volume
     if fill > 1.0:
         problems.append(
             "There is more fluid than the container can hold. "
@@ -136,8 +142,12 @@ def summarise(settings: SimulationSettings) -> Summary:
         )
     return Summary(
         fill,
-        collider.level(emitter.volume),
-        cache_size(settings.frame_count, settings.particle_count),
+        collider.level(volume),
+        cache_size(
+            settings.frame_count,
+            settings.particle_count,
+            len(recipe.ingredients()) > 1,
+        ),
         problems,
     )
 
@@ -158,9 +168,16 @@ class SimulationJob:
         self.cache_path = cache_path
         self.solver = make_solver(self.settings)
         self._writer = CacheWriter(
-            cache_path, self.settings.frame_count, self.settings.particle_count
+            cache_path,
+            self.settings.frame_count,
+            self.settings.particle_count,
+            tinted=len(self.solver.liquids) > 1,
         )
-        self._writer.write(0, self.solver.positions)
+        self._write(0)
+
+    def _write(self, frame: int) -> None:
+        solver = self.solver
+        self._writer.write(frame, solver.positions, solver.rows, solver.tints)
 
     def run(self) -> Iterator[Progress]:
         """Yield after each solver substep. The first frame is the start pose."""
@@ -169,6 +186,6 @@ class SimulationJob:
             for part in self.solver.advance():
                 finished = part >= 1.0
                 if finished:
-                    self._writer.write(frame, self.solver.positions)
+                    self._write(frame)
                 done = frame + 1 if finished else frame
                 yield Progress(done, total, (frame + part) / total, finished)

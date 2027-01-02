@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Iterator, Sequence
+from typing import Iterator, List, Sequence
 
 import numpy as np
 
@@ -17,28 +17,92 @@ from .forces import (
     SurfaceTension,
     Viscosity,
 )
+from .inflows import Inflow
 from .kernels import Poly6Kernel
+from .liquids import Liquid, LiquidTable
 from .neighbours import GridSearch, NeighbourSearch
 
 
 class FluidSolver(ABC):
     """Moves particles forward by one animation frame at a time.
 
+    It starts out empty, and particles can be added at any time. Every particle
+    belongs to one of the ``liquids`` and takes up the same volume, so those of
+    a heavier liquid have more mass.
+
     A frame is split into as many substeps as stability needs. ``advance``
     pauses after each one, so the caller can keep an interface responsive.
     """
 
-    def __init__(self, positions: np.ndarray, frame_duration: float):
+    VELOCITY_SMOOTHING = 0.1
+
+    def __init__(
+        self,
+        liquids: Sequence[Liquid],
+        spacing: float,
+        radius: float,
+        frame_duration: float,
+        gravity,
+        collider: Collider,
+        bounciness: float = 0.0,
+        blending: float = 0.0,
+    ):
+        """``blending`` is how fast tints even out, as a rate per second."""
         if frame_duration <= 0.0:
             raise ValueError("The time per frame must be greater than zero.")
-        self.positions = np.array(positions, dtype=float)
+        self.liquids = LiquidTable(liquids)
+        self.spacing = float(spacing)
+        self.radius = float(radius)
+        self.volume = self.spacing**3
         self.frame_duration = float(frame_duration)
+        self.gravity = np.asarray(gravity, dtype=float)
+        self.collider = collider
+        self.bounciness = float(bounciness)
+        self.blending = float(blending)
+        self.time = 0.0
+        self.inflows: List[Inflow] = []
+        self.rows = np.empty(0, dtype=np.int64)  # place of each in the cache
+        self.positions = np.empty((0, 3))
+        self.velocities = np.empty((0, 3))
+        self.kinds = np.empty(0, dtype=np.int64)
+        self.tints = np.empty(0)
+
+    def pour(self, inflows: Sequence[Inflow]) -> None:
+        """Take particles from these from now on, whenever they are due."""
+        self.inflows = list(inflows)
+        self._release()
+
+    def _release(self) -> None:
+        begin = 0
+        for inflow in self.inflows:
+            first = begin + inflow.released
+            positions, velocities = inflow.release(self.time)
+            if len(positions):
+                self.add(positions, velocities, inflow.kind, first)
+            begin += inflow.count
+
+    def add(self, positions, velocities, kind: int = 0, first_row: int = 0) -> None:
+        """Add particles of one of the liquids, after the existing ones."""
+        positions = np.asarray(positions, dtype=float)
+        velocities = np.broadcast_to(velocities, positions.shape)
+        count = len(positions)
+        rows = np.arange(first_row, first_row + count)
+        self.rows = np.append(self.rows, rows)
+        self.positions = np.concatenate([self.positions, positions])
+        self.velocities = np.concatenate([self.velocities, velocities])
+        self.kinds = np.append(self.kinds, np.full(count, kind, dtype=np.int64))
+        self.tints = np.append(self.tints, np.full(count, self.liquids.tint[kind]))
 
     def advance(self) -> Iterator[float]:
         """Simulate one frame, yielding the completed fraction of it."""
-        elapsed = 0.0
+        began, elapsed = self.time, 0.0
         while elapsed < self.frame_duration:
             remaining = self.frame_duration - elapsed
+            if not len(self.positions):
+                self.time = began + self.frame_duration
+                self._release()
+                yield 1.0
+                return
             step = min(self._stable_step(), remaining)
             self._substep(step)
             if not np.isfinite(self.positions).all():
@@ -48,174 +112,116 @@ class FluidSolver(ABC):
                 )
             # Finish exactly, rather than leaving a rounding-error sized step.
             elapsed = self.frame_duration if step == remaining else elapsed + step
+            self.time = began + elapsed
+            self._release()
             yield elapsed / self.frame_duration
 
-    def calibrate_mass(self) -> None:
-        """Make the starting arrangement neither compressed nor stretched.
+    def calibrate(self, positions: np.ndarray) -> None:
+        """Make this arrangement neither compressed nor stretched.
 
         Otherwise the fluid would swell as soon as it is let go.
         """
-        usual = np.percentile(self.measure_density(), 90)
-        self.mass *= self.rest_density / usual
+        self.volume = 1.0 / np.percentile(self.measure_crowding(positions), 90)
 
     @abstractmethod
-    def measure_density(self) -> np.ndarray:
-        """Density at every particle, as things are now."""
-
-    @abstractmethod
-    def _stable_step(self) -> float:
-        """Longest time step that is safe for the current state."""
+    def measure_crowding(self, positions: np.ndarray) -> np.ndarray:
+        """Particles per unit of volume around each of ``positions``."""
 
     @abstractmethod
     def _substep(self, step: float) -> None:
-        """Advance ``positions`` by ``step`` seconds."""
+        """Advance the particles by ``step`` seconds."""
 
+    def _stable_step(self) -> float:
+        """Longest step in which nothing crosses too much of the radius."""
+        squared = np.einsum("ij,ij->i", self.velocities, self.velocities)
+        sound_speed = self.liquids.sound_speed.max()
+        step = 0.4 * self.radius / (sound_speed + np.sqrt(squared.max()))
+        # The worst case is a light liquid that is dragged along by a thick one.
+        diffusion = self.liquids.viscosity.max() / self.liquids.density.min()
+        if diffusion:
+            step = min(step, 0.1 * self.radius**2 / diffusion)
+        return step
 
-def stable_step(velocities, radius, sound_speed, diffusion) -> float:
-    """Longest step in which nothing crosses too much of the kernel radius."""
-    fastest = np.sqrt(np.einsum("ij,ij->i", velocities, velocities).max())
-    step = 0.4 * radius / (sound_speed + fastest)
-    if diffusion:
-        step = min(step, 0.1 * radius**2 / diffusion)
-    return step
+    def _blend(self, step: float) -> float:
+        """Share of a difference in tint that is evened out during a step."""
+        return 1.0 - np.exp(-self.blending * step)
 
 
 class SPHSolver(FluidSolver):
     """Weakly compressible smoothed particle hydrodynamics."""
 
-    VELOCITY_SMOOTHING = 0.1
-
     def __init__(
         self,
-        positions: np.ndarray,
-        frame_duration: float,
-        spacing: float,
-        radius: float,
-        rest_density: float,
-        sound_speed: float,
-        viscosity: float,
-        body_forces: Sequence[BodyForce],
-        pair_forces: Sequence[PairForce],
-        collider: Collider,
-        bounciness: float = 0.0,
-        initial_velocity=(0.0, 0.0, 0.0),
+        *arguments,
+        body_forces: Sequence[BodyForce] = None,
+        pair_forces: Sequence[PairForce] = None,
         search: NeighbourSearch = None,
-    ):
-        super().__init__(positions, frame_duration)
-        count = len(self.positions)
-        self.state = ParticleState(
-            positions=self.positions,
-            velocities=np.tile(np.asarray(initial_velocity, dtype=float), (count, 1)),
-            densities=np.full(count, float(rest_density)),
-            mass=rest_density * spacing**3,
-            rest_density=float(rest_density),
-        )
-        self.spacing = spacing
-        self.radius = radius
-        self.sound_speed = sound_speed
-        self.viscosity = viscosity
-        self.body_forces = list(body_forces)
-        self.pair_forces = list(pair_forces)
-        self.collider = collider
-        self.bounciness = bounciness
-        self.search = search or GridSearch(radius)
-        self.kernel = Poly6Kernel(radius)
-
-    @classmethod
-    def from_physics(
-        cls,
-        positions,
-        frame_duration,
-        spacing,
-        radius,
-        rest_density,
-        sound_speed,
-        viscosity,
-        surface_tension,
-        buoyancy,
-        gravity,
-        collider,
         **options
-    ) -> "SPHSolver":
-        """Build a solver with the standard set of forces."""
-        body_forces = [Gravity(gravity)]
-        if buoyancy:
-            body_forces.append(Buoyancy(buoyancy, gravity))
-        pair_forces = [Pressure(radius, sound_speed)]
-        if viscosity:
-            pair_forces.append(Viscosity(radius, viscosity))
-        if surface_tension:
-            pair_forces.append(SurfaceTension(radius, surface_tension))
-        return cls(
-            positions,
-            frame_duration,
-            spacing,
-            radius,
-            rest_density,
-            sound_speed,
-            viscosity,
-            body_forces,
-            pair_forces,
-            collider,
-            **options
-        )
+    ):
+        """Uses the standard set of forces unless others are given."""
+        super().__init__(*arguments, **options)
+        self.body_forces = body_forces or [Gravity(self.gravity)]
+        if body_forces is None and self.liquids.buoyancy.any():
+            self.body_forces.append(Buoyancy(self.gravity))
+        self.pair_forces = pair_forces or [
+            Pressure(self.radius),
+            Viscosity(self.radius),
+            SurfaceTension(self.radius),
+        ]
+        self.search = search or GridSearch(self.radius)
+        self.kernel = Poly6Kernel(self.radius)
 
-    @property
-    def rest_density(self):
-        return self.state.rest_density
-
-    @property
-    def mass(self):
-        return self.state.mass
-
-    @mass.setter
-    def mass(self, value):
-        self.state.mass = float(value)
-
-    def measure_density(self):
-        pairs = self.search.find(self.positions)
-        return self._density(pairs, self.kernel.evaluate(pairs.distance))
-
-    def _stable_step(self):
-        return stable_step(
-            self.state.velocities,
-            self.radius,
-            self.sound_speed,
-            self.viscosity / self.state.rest_density,
-        )
+    def measure_crowding(self, positions):
+        pairs = self.search.find(positions)
+        weight = self.kernel.evaluate(pairs.distance)
+        return self._crowding(pairs, weight, len(positions))
 
     def _substep(self, step):
-        state = self.state
-        pairs = self.search.find(state.positions)
+        pairs = self.search.find(self.positions)
         weight = self.kernel.evaluate(pairs.distance)
-        state.densities = self._density(pairs, weight)
-
-        acceleration = np.zeros_like(state.positions)
+        state = ParticleState(
+            self.positions,
+            self.velocities,
+            self._crowding(pairs, weight, len(self.positions)),
+            self.volume,
+            self.kinds,
+            self.liquids,
+        )
+        acceleration = np.zeros_like(self.positions)
         if len(pairs):
-            total = sum(f.pair_acceleration(state, pairs) for f in self.pair_forces)
+            total = sum(force.pair_force(state, pairs) for force in self.pair_forces)
             self._scatter(acceleration, pairs, total)
+            acceleration /= state.masses[:, None]
         for force in self.body_forces:
             acceleration += force.acceleration(state)
-        state.velocities += step * acceleration
+        self.velocities += step * acceleration
 
         # XSPH: move with the local average velocity, which keeps flow orderly.
-        movement = state.velocities.copy()
+        movement = self.velocities.copy()
         if len(pairs):
-            difference = state.velocities[pairs.second] - state.velocities[pairs.first]
-            mean = 0.5 * (state.densities[pairs.first] + state.densities[pairs.second])
-            blend = self.VELOCITY_SMOOTHING * state.mass * weight / mean
+            first, second = pairs.first, pairs.second
+            mean = 0.5 * (state.crowding[first] + state.crowding[second])
+            share = weight / mean
+            difference = self.velocities[second] - self.velocities[first]
+            blend = self.VELOCITY_SMOOTHING * share
             self._scatter(movement, pairs, blend[:, None] * difference)
-        state.positions += step * movement
+            if self.blending:
+                each = self.liquids.mobility[self.kinds]
+                share = share * self._blend(step) * np.minimum(each[first], each[second])
+                change = share * (self.tints[second] - self.tints[first])
+                count = len(self.tints)
+                self.tints += np.bincount(first, change, count)
+                self.tints -= np.bincount(second, change, count)
+        self.positions += step * movement
 
         self.collider.collide(
-            state.positions, state.velocities, 0.5 * self.spacing, self.bounciness
+            self.positions, self.velocities, 0.5 * self.spacing, self.bounciness
         )
 
-    def _density(self, pairs, weight):
-        count = len(self.state.positions)
+    def _crowding(self, pairs, weight, count):
         total = np.bincount(pairs.first, weight, count)
         total += np.bincount(pairs.second, weight, count)
-        return self.state.mass * (total + self.kernel.evaluate(np.zeros(1))[0])
+        return total + self.kernel.evaluate(np.zeros(1))[0]
 
     @staticmethod
     def _scatter(target, pairs, values) -> None:

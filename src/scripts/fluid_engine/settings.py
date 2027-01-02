@@ -14,6 +14,13 @@ class SimulationSettings:
     Lengths are in scene units and angles in degrees.
     """
 
+    # Recipe. The shares of milk and foam are of the drink and of the milk.
+    recipe: str = "Single liquid"
+    cup_fill: float = 0.6
+    milk_share: float = 0.67
+    foam_share: float = 0.15
+    blending: float = 0.5
+
     # Container. The centre is the middle of the container's floor.
     container_type: str = "Cup"
     container_center: Vector = (0.367, -0.05, 0.347)
@@ -51,6 +58,7 @@ class SimulationSettings:
 
     # Look
     display_as: str = "Particles"
+    materials: str = "Blended"
     particle_size: float = 1.0
     particle_shape: str = "Smooth"
     viewport_percent: int = 100
@@ -96,6 +104,9 @@ COFFEE_ROASTS: Dict[str, Vector] = {
     "Dark": (0.6, 0.27, 0.2),
     "Very dark": (0.35, 0.25, 0.2),
 }
+
+# One mesh for everything, or one for each liquid.
+MATERIAL_STYLES = ("Blended", "Separate")
 
 # Quality level -> number of particles.
 QUALITY_LEVELS: Dict[str, int] = {

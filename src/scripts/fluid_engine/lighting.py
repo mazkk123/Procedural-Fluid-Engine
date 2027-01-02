@@ -7,8 +7,8 @@ from typing import Dict, List, Type
 
 import numpy as np
 
+from .recipes import make_collider, make_recipe
 from .settings import SimulationSettings, Vector
-from .simulation import make_collider, make_emitter
 
 
 @dataclass
@@ -116,7 +116,7 @@ LIGHT_RIGS: Dict[str, Type[LightRig]] = {
 
 def make_lights(settings: SimulationSettings) -> List[Light]:
     """The chosen rig, placed to light both the container and the emitter."""
-    outlines = make_collider(settings).outline() + make_emitter(settings).outline()
+    outlines = make_collider(settings).outline() + make_recipe(settings).outline()
     points = np.concatenate(outlines)
     low, high = points.min(axis=0), points.max(axis=0)
     rig = LIGHT_RIGS[settings.light_rig](

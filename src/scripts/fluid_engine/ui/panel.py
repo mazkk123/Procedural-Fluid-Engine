@@ -6,6 +6,7 @@ import time
 from .. import dependencies
 from ..core.surfacing import best_splatter
 from ..lighting import make_lights
+from ..recipes import RECIPES, is_drink
 from ..scene.assets import Asset
 from ..session import FluidSession
 from ..settings import SimulationSettings
@@ -19,6 +20,7 @@ from .sections import (
     LightSection,
     LookSection,
     ParticleSection,
+    RecipeSection,
     SimulationSection,
 )
 from .widgets import RunButton
@@ -49,17 +51,18 @@ class FluidPanel:
         self.scene = session.scene
         self.settings = SimulationSettings()
 
-        self.container = ContainerSection(1, self._load_asset, self._fit_selection)
-        self.emitter = EmitterSection(3, self._centre_emitter)
-        self.look = LookSection(6, self._copy_mesh)
+        self.container = ContainerSection(2, self._load_asset, self._fit_selection)
+        self.emitter = EmitterSection(4, self._centre_emitter)
+        self.look = LookSection(7, self._copy_mesh)
         self.sections = [
+            RecipeSection(1, self._recipe_chosen),
             self.container,
-            FluidSection(2),
+            FluidSection(3),
             self.emitter,
-            ParticleSection(4, self._limit_drawing),
-            SimulationSection(5),
+            ParticleSection(5, self._limit_drawing),
+            SimulationSection(6),
             self.look,
-            LightSection(7, self._create_lights, self._remove_lights),
+            LightSection(8, self._create_lights, self._remove_lights),
         ]
 
         self.widget = QtWidgets.QWidget()
@@ -163,6 +166,8 @@ class FluidPanel:
     def _settings_changed(self) -> None:
         for section in self.sections:
             section.store(self.settings)
+        for section in self.sections:
+            section.adapt(self.settings)
         self._update_summary()
         self.scene_timer.start()
 
@@ -187,6 +192,19 @@ class FluidPanel:
         self.problem.setText("\n".join(summary.problems))
         self.problem.setVisible(bool(summary.problems))
         self.run_button.setEnabled(not summary.problems)
+
+    def _recipe_chosen(self, name: str) -> None:
+        """Start from settings that suit the recipe."""
+        for section in self.sections:
+            section.store(self.settings)
+        for key, value in RECIPES[name].suggestions.items():
+            setattr(self.settings, key, value)
+        if is_drink(name) and self.settings.container_type == "Floor only":
+            self.settings.container_type = "Cup"
+        self._load_settings(self.settings)
+        if is_drink(name) and summarise(self.settings).problems:
+            self._centre_emitter()
+        self.status.setText(RECIPES[name].summary)
 
     def _reset(self) -> None:
         self._load_settings(SimulationSettings())
@@ -250,12 +268,15 @@ class FluidPanel:
         if settings.container_type == "Cup":
             walls.append(settings.container_top_radius)
         values = {}
-        if settings.container_type != "Floor only":
+        poured = is_drink(settings.recipe)
+        if settings.container_type != "Floor only" and not poured:
             values["emitter_radius"] = min(settings.emitter_radius, 0.9 * min(walls))
         base = floor
         if settings.container_type != "Floor only":
             base += settings.container_height
-        values["emitter_center"] = (x, base + 0.5 * settings.emitter_height, z)
+        # Spouts are a little above the rim, and a block stands on it.
+        above = 0.3 * settings.container_height if poured else settings.emitter_height / 2
+        values["emitter_center"] = (x, base + above, z)
         self.emitter.set_values(values)
 
     def _emitter_dragged(self, x: float, y: float) -> None:

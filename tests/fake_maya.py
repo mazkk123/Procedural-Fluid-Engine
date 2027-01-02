@@ -19,6 +19,7 @@ class FakeCmds(types.ModuleType):
         self.members, self.selected, self.calls = {}, [], []
         self.undo, self.chunks, self.time = True, 0, 0
         self.controls, self.plugins = {}, set()
+        self.viewport, self.textured = "default", False
         self.playback = {"minTime": 1, "maxTime": 24}
 
     def _new(self, name, kind, parent=None):
@@ -41,7 +42,8 @@ class FakeCmds(types.ModuleType):
             raise RuntimeError("Unknown object type: " + kind)
         return self._new(name, kind, parent)
 
-    def shadingNode(self, kind, name, asShader=False, asLight=False, skipSelect=False):
+    def shadingNode(self, kind, name, asShader=False, asLight=False,
+                    asTexture=False, asUtility=False, skipSelect=False):  # fmt: skip
         if not asLight:
             return self._new(name, kind)
         assert kind in ("spotLight", "directionalLight")
@@ -63,8 +65,9 @@ class FakeCmds(types.ModuleType):
     def getPanel(self, type):
         return ["modelPanel4"]
 
-    def modelEditor(self, panel, edit, displayLights, shadows):
-        self.viewport = displayLights
+    def modelEditor(self, panel, edit, displayLights=None, **options):
+        self.viewport = displayLights or self.viewport
+        self.textured = options.get("displayTextures", self.textured)
 
     def getAttr(self, plug):
         self._need(plug)
@@ -89,9 +92,14 @@ class FakeCmds(types.ModuleType):
         for child in [n for n, p in self.parents.items() if p == name]:
             self.delete(child)
         del self.nodes[name], self.parents[name]
+        for links in (self.links, self.attrs):
+            for plug in [p for p in links if p.split(".")[0] == name]:
+                del links[plug]
 
     def setAttr(self, plug, *values, **_):
         self._need(plug)
+        if plug in self.links:
+            raise RuntimeError("The attribute is locked or connected: " + plug)
         self.attrs[plug] = values if len(values) > 1 else values[0]
 
     def connectAttr(self, source, target):
@@ -192,10 +200,15 @@ class MTime(float):
 
 
 class MFnMesh:
-    def create(self, points, counts, connects, parent):
+    def create(self, points, counts, connects, u=None, v=None, parent=None):
         assert sum(counts) == len(connects) and max(connects) == len(points) - 1
         parent.points = np.array(points)
+        parent.u = None if u is None else np.array(u)
+        assert u is None or len(u) == len(v) == len(points)
         parent.triangles = np.array(connects).reshape(-1, counts[0])
+
+    def assignUVs(self, counts, connects):
+        assert sum(counts) == len(connects)
 
     def setVertexNormals(self, normals, vertex_ids):
         assert len(normals) == len(vertex_ids)
@@ -254,6 +267,7 @@ def install(monkeypatch, folder):
     api.MFnNumericData = types.SimpleNamespace(kInt=1, kFloat=2)
     api.MFnMeshData = lambda: types.SimpleNamespace(create=MObject)
     api.MPointArray = api.MIntArray = api.MVectorArray = list
+    api.MFloatArray = list
     api.MGlobal = types.SimpleNamespace(displayWarning=cmds.calls.append)
     maya, package = types.ModuleType("maya"), types.ModuleType("maya.api")
     maya.cmds, maya.api, package.OpenMaya = cmds, package, api

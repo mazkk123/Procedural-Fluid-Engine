@@ -45,12 +45,12 @@ def test_every_setting_has_exactly_one_field(panel):
 def test_defaults_survive_the_round_trip(panel):
     for name, value in SimulationSettings().__dict__.items():
         assert getattr(panel.settings, name) == pytest.approx(value), name
-    assert panel.sections[1].preset.get() == "Water"
+    assert panel.sections[2].preset.get() == "Water"
 
 
 @pytest.mark.parametrize("name", FLUID_PRESETS)
 def test_presets(panel, scene, name):
-    fluid = panel.sections[1]
+    fluid = panel.sections[2]
     press(fluid.preset, name)
     for key, value in FLUID_PRESETS[name].values().items():
         assert getattr(panel.settings, key) == pytest.approx(value)
@@ -59,7 +59,7 @@ def test_presets(panel, scene, name):
 
 
 def test_roast_then_custom(panel, scene):
-    fluid = panel.sections[1]
+    fluid = panel.sections[2]
     press(fluid.preset, "Coffee")
     press(fluid.roast, "Dark")
     assert panel.scene_timer.isActive()
@@ -72,7 +72,7 @@ def test_roast_then_custom(panel, scene):
 
 
 def test_quality_and_count_stay_in_step(panel):
-    particles = panel.sections[3]
+    particles = panel.sections[4]
     press(particles.quality, "Ultra")
     assert panel.settings.particle_count == 100000
     assert panel.settings.viewport_percent == 100
@@ -111,8 +111,8 @@ def test_assets(panel, scene):
 
 
 def test_simulate_cancel_and_lock(panel, scene):
-    panel.sections[3].set_values({"particle_count": 100})
-    panel.sections[4].set_values({"frame_count": 4})
+    panel.sections[4].set_values({"particle_count": 100})
+    panel.sections[5].set_values({"frame_count": 4})
     panel.run_button.click()
     assert panel.run_button.text().startswith("Cancel") and not panel.steps.isEnabled()
     finish(panel)
@@ -139,7 +139,7 @@ def test_guides_and_scene_errors(panel, scene):
 
 
 def test_reset(panel):
-    panel.sections[0].set_values({"container_type": "Box"})
+    panel.sections[1].set_values({"container_type": "Box"})
     panel.reset_button.click()
     assert panel.settings == SimulationSettings()
 
@@ -168,7 +168,7 @@ def test_dragging_the_fluid_in_the_preview(panel):
 def test_value_slider(panel):
     from PySide6 import QtTest
 
-    slider = panel.sections[1].fields["viscosity"].widget
+    slider = panel.sections[2].fields["viscosity"].widget
     slider.start_typing()
     slider.editor.setText("7.5")
     QtTest.QTest.keyClick(slider.editor, QtCore.Qt.Key_Return)
@@ -187,7 +187,7 @@ def test_value_slider(panel):
 
 
 def test_more_options_and_irrelevant_fields(panel):
-    container = panel.sections[0]
+    container = panel.sections[1]
     rim = container.fields["container_top_radius"].widget
     assert rim.isHidden()
     container.more.click()
@@ -216,14 +216,14 @@ def test_copying_the_mesh(panel, scene):
 
 
 def test_lights_follow_the_settings_once_created(panel, scene):
-    lights = panel.sections[6]
+    lights = panel.sections[7]
     press(lights.fields["light_rig"], "Sunlight")
     panel._update_scene()
     assert scene.lights == []
     panel._create_lights()
     assert [light.name for light in scene.lights] == ["sun", "sky"]
     untouched = scene.lights
-    panel.sections[1].set_values({"viscosity": 1.0})
+    panel.sections[2].set_values({"viscosity": 1.0})
     panel._update_scene()
     assert scene.lights is untouched  # manual changes survive unrelated edits
     lights.set_values({"light_brightness": 2.0})
@@ -257,7 +257,7 @@ def test_without_the_fast_engine(app, scene, monkeypatch):
     )
     panel = FluidPanel(FluidSession(scene))
     assert not panel.turbo_button.isHidden()
-    press(panel.sections[3].quality, "Extreme")
+    press(panel.sections[4].quality, "Extreme")
     assert "fast engine" in panel.problem.text() and not panel.run_button.isEnabled()
     panel.turbo_button.click()
     assert panel.turbo_button.isHidden() and panel.run_button.isEnabled()
@@ -268,3 +268,56 @@ def test_rough_duration():
     assert rough_duration(62) == "about 1 minute"
     assert rough_duration(1500) == "about 25 minutes"
     assert rough_duration(7200) == "about 2.0 hours"
+
+
+def test_picking_a_drink_sets_everything_up(panel, scene):
+    recipe, container, coffee, spouts = panel.sections[:4]
+    press(container.type, "Floor only")
+    press(recipe.recipe, "Flat white")
+    settings = panel.settings
+    assert settings.container_type == "Cup" and settings.display_as == "Surface"
+    assert settings.frame_count == 300 and coffee.preset.get() == "Coffee"
+    assert panel.run_button.isEnabled() and "60%" in panel.summary.text()
+    assert (coffee.header.text(), spouts.header.text()) == ("Coffee", "Spouts")
+    assert spouts.fields["emitter_radius"].widget.isHidden()
+    assert not spouts.fields["emitter_center"].widget.isHidden()
+    assert not recipe.fields["foam_share"].widget.isHidden()
+    assert not panel.look.materials.widget.isHidden()
+
+    press(recipe.recipe, "Espresso")
+    assert recipe.fields["foam_share"].widget.isHidden()
+    spouts.set_values({"emitter_center": (9, 9, 9)})
+    assert not panel.run_button.isEnabled()
+    panel._centre_emitter()
+    assert panel.run_button.isEnabled()
+
+    press(recipe.recipe, "Single liquid")
+    assert settings.frame_count == 120 and panel.look.materials.widget.isHidden()
+    assert (coffee.header.text(), spouts.header.text()) == ("Fluid", "Starting shape")
+    assert spouts.fields["emitter_center"].widget.isHidden()
+    assert not spouts.fields["emitter_radius"].widget.isHidden()
+
+
+@pytest.mark.parametrize("name", ["Single liquid", "Espresso", "Flat white"])
+def test_preview_draws_and_moves_every_recipe(panel, name):
+    from PySide6 import QtTest
+
+    press(panel.sections[0].recipe, name)
+    preview = panel.preview
+    preview.resize(420, 190)
+    assert not preview.grab().isNull()
+    x, y, _ = panel.settings.emitter_center
+    left = QtCore.Qt.LeftButton
+    QtTest.QTest.mousePress(preview, left, pos=preview.to_pixels(x, y).toPoint())
+    QtTest.QTest.mouseMove(preview, preview.to_pixels(x, y + 0.5).toPoint())
+    assert panel.settings.emitter_center[1] == pytest.approx(y + 0.5, abs=0.05)
+
+
+def test_running_a_drink(panel, scene):
+    press(panel.sections[0].recipe, "Flat white")
+    panel.sections[4].set_values({"particle_count": 150})
+    panel.sections[0].set_values({"cup_fill": 0.05})
+    panel.sections[5].set_values({"frame_count": 24})
+    panel.run_button.click()
+    finish(panel)
+    assert panel.status.text().startswith("Done") and len(scene.fluid.parts) == 3

@@ -5,14 +5,12 @@ import os
 import time
 from typing import Iterator, Optional
 
-from .scene.base import FluidCache, SceneAdapter
+from .recipes import make_collider, make_recipe
+from .scene.base import FluidCache, FluidPart, SceneAdapter
 from .settings import SimulationSettings
 from .simulation import (
     Progress,
     SimulationJob,
-    make_collider,
-    make_emitter,
-    particle_spacing,
     summarise,
 )
 
@@ -43,11 +41,16 @@ class FluidSession:
         )
         path = os.path.join(self.scene.cache_directory(), name).replace("\\", "/")
         job = SimulationJob(settings, path)
+        recipe, parts, first = make_recipe(settings), [], 0
+        for item, count in zip(recipe.ingredients(), recipe.counts()):
+            parts.append(FluidPart(item.name, first, count))
+            first += count
         cache = FluidCache(
             path=path,
             start_frame=settings.start_frame,
             frame_count=settings.frame_count,
-            spacing=particle_spacing(settings),
+            spacing=recipe.spacing(),
+            parts=parts if len(parts) > 1 else [],
         )
         self.scene.create_fluid(cache, settings)
         self._start_frame = settings.start_frame
@@ -77,7 +80,7 @@ class FluidSession:
     def show_guides(self, settings: SimulationSettings) -> None:
         self.scene.show_guides(
             {
-                "emitter": make_emitter(settings).outline(),
+                "emitter": make_recipe(settings).outline(),
                 "container": make_collider(settings).outline(),
             }
         )

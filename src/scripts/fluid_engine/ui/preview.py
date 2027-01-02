@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from ..core.geometry import silhouette
 from ..settings import SimulationSettings
-from ..simulation import Summary, make_collider, make_emitter
+from ..recipes import blended_colour, make_collider, make_recipe
+from ..simulation import Summary
 from .qt import QtCore, QtGui, QtWidgets, Signal, mouse_position
 from .widgets import WARNING, faded, start_painting
 
@@ -11,7 +12,7 @@ Point = QtCore.QPointF
 
 
 class SetupPreview(QtWidgets.QWidget):
-    """Shows the emitter above the container. Drag the fluid to move it."""
+    """Shows where the fluid comes from, above the container. Drag it to move it."""
 
     # New X and Y of the emitter's centre.
     emitter_moved = Signal(float, float)
@@ -31,8 +32,18 @@ class SetupPreview(QtWidgets.QWidget):
 
     def show_setup(self, settings: SimulationSettings, summary: Summary) -> None:
         self._settings, self._summary = settings.copy(), summary
-        self._emitter = silhouette(make_emitter(settings).outline())
-        self._container = silhouette(make_collider(settings).outline())
+        recipe, collider = make_recipe(settings), make_collider(settings)
+        self._ingredients = recipe.ingredients()
+        # Every block or spout is a pair of levels: its lower and upper end.
+        self._shapes = []
+        for source in recipe.sources():
+            levels = silhouette(source.outline)
+            for start in range(0, len(levels), 2):
+                self._shapes.append((source, levels[start : start + 2]))
+        self._emitter = [level for _, levels in self._shapes for level in levels]
+        self._container = silhouette(collider.outline())
+        froth = [item.share for item in self._ingredients if item.mobility < 1.0]
+        self._froth_level = collider.level(recipe.volume() * (1.0 - sum(froth)))
         # Zooming while dragging would make the fluid run away from the mouse.
         if self._grabbed is None:
             self._view = None
@@ -75,7 +86,11 @@ class SetupPreview(QtWidgets.QWidget):
     # Dragging
 
     def _over_emitter(self, point) -> bool:
-        return self._polygon(self._emitter).boundingRect().contains(point)
+        box = QtCore.QRectF()
+        for _, levels in self._shapes:
+            box = box.united(self._polygon(levels).boundingRect())
+        # Spouts are too thin to hit without a little help.
+        return box.adjusted(-6, -6, 6, 6).contains(point)
 
     def mousePressEvent(self, event):
         if (
@@ -108,27 +123,46 @@ class SetupPreview(QtWidgets.QWidget):
         if self._settings is None:
             return
         painter.setClipRect(self.rect())
-        liquid = QtGui.QColor.fromRgbF(*self._settings.colour)
-        self._draw_settled_fluid(painter, liquid, text)
+        self._draw_settled_fluid(painter, text)
         self._draw_container(painter, text)
-        self._draw_emitter(painter, liquid, text)
+        self._draw_sources(painter, text)
 
-    def _draw_settled_fluid(self, painter, liquid, text):
+    def _mixed_colour(self):
+        """Colour of everything that blends, once it has."""
+        items = [item for item in self._ingredients if item.mobility == 1.0]
+        tint = sum(item.tint * item.share for item in items)
+        return blended_colour(
+            self._ingredients[0].preset.colour,
+            self._ingredients[-1].preset.colour,
+            tint / sum(item.share for item in items),
+        )
+
+    def _draw_settled_fluid(self, painter, text):
         if not self._summary.fill:
             return
+        surface = self._inside(self._summary.level)
+        painter.setPen(QtCore.Qt.NoPen)
+        several = len(self._ingredients) > 1
+        colours = [self._mixed_colour(), self._ingredients[-1].preset.colour]
+        levels = [self._container[0], surface]
+        if several:
+            levels.insert(1, self._inside(self._froth_level))
+        for lower, upper, colour in zip(levels, levels[1:], colours):
+            liquid = QtGui.QColor.fromRgbF(*colour)
+            painter.setBrush(faded(liquid, 220 if several else 90))
+            painter.drawPolygon(self._polygon([lower, upper]))
+        edge = self.to_pixels(surface[1], surface[2])
+        self._label(painter, edge, "settles here", text)
+
+    def _inside(self, height):
+        """Left, right and y of the container at a height above its floor."""
         (left, right, floor), (rim_left, rim_right, rim) = self._container
-        level = floor + self._summary.level
-        blend = self._summary.level / (rim - floor)
-        surface = (
+        blend = height / (rim - floor)
+        return (
             left + (rim_left - left) * blend,
             right + (rim_right - right) * blend,
-            level,
+            floor + height,
         )
-        painter.setPen(QtCore.Qt.NoPen)
-        painter.setBrush(faded(liquid, 90))
-        painter.drawPolygon(self._polygon([self._container[0], surface]))
-        edge = self.to_pixels(surface[1], level)
-        self._label(painter, edge, "settles here", text)
 
     def _draw_container(self, painter, text):
         painter.setPen(QtGui.QPen(text, 2))
@@ -141,14 +175,28 @@ class SetupPreview(QtWidgets.QWidget):
             points.append(self.to_pixels(rim_right, rim))
         painter.drawPolyline(QtGui.QPolygonF(points))
 
-    def _draw_emitter(self, painter, liquid, text):
-        shape = self._polygon(self._emitter)
+    def _draw_sources(self, painter, text):
         trouble = bool(self._summary.problems)
-        painter.setPen(QtGui.QPen(WARNING if trouble else text, 2 if trouble else 1))
-        painter.setBrush(liquid)
-        painter.drawPolygon(shape)
-        box = shape.boundingRect()
-        self._label(painter, Point(box.right(), box.center().y()), "starts here", text)
+        # Later streams are further back, so they do not hide the first ones.
+        for source, levels in reversed(self._shapes):
+            colour = self._ingredients[source.ingredient].preset.colour
+            liquid = QtGui.QColor.fromRgbF(*colour)
+            if source.pours:
+                left, right, _ = levels[0]
+                floor = self._container[0][2] + self._summary.level
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.setBrush(faded(liquid, 110))
+                painter.drawPolygon(self._polygon([(left, right, floor), levels[0]]))
+            painter.setPen(
+                QtGui.QPen(WARNING if trouble else text, 2 if trouble else 1)
+            )
+            painter.setBrush(liquid)
+            painter.drawPolygon(self._polygon(levels))
+        source, levels = self._shapes[0]
+        right = max(level[1] for level in self._emitter)
+        middle = 0.5 * (levels[0][2] + levels[-1][2])
+        words = "pours from here" if source.pours else "starts here"
+        self._label(painter, self.to_pixels(right, middle), words, text)
 
     def _label(self, painter, point, words, text):
         """Words to the right of a point, if they fit inside the widget."""
